@@ -193,7 +193,7 @@ onUnmounted(() => {
             <a class="sim-button primary" :href="withBase(databaseGuide)">Start with {{ databaseName }} <span aria-hidden="true">&#8599;</span></a>
             <a class="text-link" :href="withBase('/resources/barber.html')">Explore the Barber app <span aria-hidden="true">&#8599;</span></a>
           </div>
-          <p class="preview-download"><a :href="withBase(`/releases/simfinity-${version}-starters.zip`)" download>Download v{{ version }} starters</a><span>Or install in your project:</span></p>
+          <p class="preview-download"><a :href="$starters.zip" download>Download v{{ version }} starters</a><span>Or install in your project:</span></p>
           <div class="install-command">
             <span class="terminal-prompt" aria-hidden="true">$</span>
             <code>{{ installCommand }}</code>

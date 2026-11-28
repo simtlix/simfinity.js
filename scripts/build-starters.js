@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isEntryPoint } from './cli.js';
 
@@ -16,6 +16,7 @@ const readme = 'docs/starters/README.md';
 const placeholder = '{{version}}';
 // A CRLF checkout must build the same archive as an LF one.
 const text = (path) => readFileSync(path, 'utf8').replaceAll('\r\n', '\n');
+const relativePath = (root, path) => relative(root, path).replaceAll('\\', '/');
 
 const crcTable = Array.from({ length: 256 }, (_, index) => {
   let value = index;
@@ -42,23 +43,21 @@ const storedZip = (files) => {
     if (!/^[\x20-\x7e]+$/.test(name)) throw new Error(`Starter archive names must be printable ASCII: ${name}`);
     const nameBytes = Buffer.from(name);
     const crc = crc32(contents);
+    // Version needed through extra-field length: the same 26 bytes in both headers of an entry.
+    const fields = Buffer.alloc(26);
+    fields.writeUInt16LE(20, 0);
+    fields.writeUInt16LE(date, 8);
+    fields.writeUInt32LE(crc, 10);
+    fields.writeUInt32LE(contents.length, 14);
+    fields.writeUInt32LE(contents.length, 18);
+    fields.writeUInt16LE(nameBytes.length, 22);
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(date, 12);
-    local.writeUInt32LE(crc, 14);
-    local.writeUInt32LE(contents.length, 18);
-    local.writeUInt32LE(contents.length, 22);
-    local.writeUInt16LE(nameBytes.length, 26);
+    fields.copy(local, 4);
     const header = Buffer.alloc(46);
     header.writeUInt32LE(0x02014b50, 0);
     header.writeUInt16LE((3 << 8) | 20, 4); // Made on Unix, so the mode below applies.
-    header.writeUInt16LE(20, 6);
-    header.writeUInt16LE(date, 14);
-    header.writeUInt32LE(crc, 16);
-    header.writeUInt32LE(contents.length, 20);
-    header.writeUInt32LE(contents.length, 24);
-    header.writeUInt16LE(nameBytes.length, 28);
+    fields.copy(header, 6);
     header.writeUInt32LE((0o100644 << 16) >>> 0, 38);
     header.writeUInt32LE(offset, 42);
     locals.push(local, nameBytes, contents);
@@ -81,11 +80,12 @@ const storedZip = (files) => {
  * its SHA-256 file. Reads the sources and writes nothing.
  */
 export const starterChanges = (root, version) => {
+  const prefix = `simfinity-${version}-starters`;
   const changes = new Map();
   const files = new Map();
   const template = text(join(root, readme));
   if (!template.includes(placeholder)) throw new Error(`${readme} must name the release as ${placeholder}`);
-  files.set('README.md', Buffer.from(template.replaceAll(placeholder, version)));
+  files.set(`${prefix}/README.md`, Buffer.from(template.replaceAll(placeholder, version)));
   for (const backend of backends) {
     const source = `docs/starters/package.${backend}.json`;
     const manifest = JSON.parse(text(join(root, source)));
@@ -94,11 +94,10 @@ export const starterChanges = (root, version) => {
     for (const name of internal) manifest.dependencies[name] = version;
     const pinned = `${JSON.stringify(manifest, null, 2)}\n`;
     changes.set(join(root, source), pinned);
-    files.set(`${backend}/package.json`, Buffer.from(pinned));
+    files.set(`${prefix}/${backend}/package.json`, Buffer.from(pinned));
   }
-  for (const [name, source] of Object.entries(applicationFiles)) files.set(name, Buffer.from(text(join(root, source))));
-  const prefix = `simfinity-${version}-starters`;
-  const archive = storedZip(new Map([...files].map(([name, contents]) => [`${prefix}/${name}`, contents])));
+  for (const [name, source] of Object.entries(applicationFiles)) files.set(`${prefix}/${name}`, Buffer.from(text(join(root, source))));
+  const archive = storedZip(files);
   const output = join(root, 'docs/public/releases', `${prefix}.zip`);
   changes.set(output, archive);
   changes.set(`${output}.sha256.txt`, `${createHash('sha256').update(archive).digest('hex')}  ${prefix}.zip\n`);
@@ -110,8 +109,7 @@ export const assertStarters = (root, version) => {
   for (const [path, expected] of starterChanges(root, version)) {
     const matches = existsSync(path) && (typeof expected === 'string' ? text(path) === expected : readFileSync(path).equals(expected));
     if (!matches) {
-      const relative = path.slice(root.length).replace(/^[\\/]/, '').replaceAll('\\', '/');
-      throw new Error(`Downloadable starters differ from release ${version}: ${relative}. Rebuild them with "node scripts/build-starters.js" and commit the result`);
+      throw new Error(`Downloadable starters differ from release ${version}: ${relativePath(root, path)}. Rebuild them with "node scripts/build-starters.js" and commit the result`);
     }
   }
 };
@@ -123,7 +121,7 @@ export const writeStarters = (root, version) => {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, contents);
   }
-  return [...changes.keys()];
+  return changes;
 };
 
 if (isEntryPoint(import.meta.url)) {
@@ -136,8 +134,9 @@ if (isEntryPoint(import.meta.url)) {
       assertStarters(root, version);
       console.log(`Starters match release ${version}`);
     } else {
-      const archive = writeStarters(root, version).find((path) => path.endsWith('.zip'));
-      console.log(`Built ${archive.slice(root.length)}: SHA-256 ${createHash('sha256').update(readFileSync(archive)).digest('hex')}`);
+      const changes = writeStarters(root, version);
+      const archive = [...changes.keys()].find((path) => path.endsWith('.zip'));
+      console.log(`Built ${relativePath(root, archive)}: SHA-256 ${changes.get(`${archive}.sha256.txt`).slice(0, 64)}`);
     }
   } catch (error) {
     console.error(error.message);

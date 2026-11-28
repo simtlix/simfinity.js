@@ -18,12 +18,13 @@ import './hero-explorer.css';
 // The current release's starter kit, for pages to name without writing the version by hand.
 // `scripts/release-packages.js version` builds the archive these links point at.
 const kit = `simfinity-${version}-starters`;
+const checksumFile = `${kit}.zip.sha256.txt`;
 const starters = {
   version,
   directory: kit,
   zip: withBase(`/releases/${kit}.zip`),
-  checksum: withBase(`/releases/${kit}.zip.sha256.txt`),
-  checksumFile: `${kit}.zip.sha256.txt`,
+  checksum: withBase(`/releases/${checksumFile}`),
+  checksumFile,
   release: `https://github.com/simtlix/simfinity.js/releases/tag/v${version}`,
 };
 
