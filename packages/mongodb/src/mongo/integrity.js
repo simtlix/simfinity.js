@@ -211,13 +211,14 @@ export const createMongoIntegrity = (options = {}, callbacks) => {
       if (!reserved) Model.schema.add({
         [LOCK_FIELD]: { type: mongoose.Schema.Types.ObjectId, select: false, simfinityReferenceLock: true },
       });
-      for (const { path } of referencePaths(entity.fields)) {
+      const paths = referencePaths(entity.fields);
+      for (const { path } of paths) {
         if (Model.schema.path(path.join('.'))?.instance !== 'ObjectId') {
           throw invalid(`Expected an ObjectId storage path for ${entity.name}.${path.join('.')}`);
         }
       }
       models.set(entity.name, Model);
-      outgoing.set(Model, referencePaths(entity.fields));
+      outgoing.set(Model, paths);
     }
     if (!connection || connection.readyState !== 1) throw invalid('Connect MongoDB before initializing reference integrity');
     for (const [Model, paths] of outgoing) {
@@ -258,7 +259,7 @@ export const createMongoIntegrity = (options = {}, callbacks) => {
       for (const key of ids.keys()) verified.get(target).add(key);
     };
     try {
-      session.startTransaction({ readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' } });
+      session.startTransaction(transactionOptions);
       for (const Model of models.values()) {
         const cursor = Model.collection.find({}, { session, projection: { ...projections.get(Model), [LOCK_FIELD]: 1 } });
         try {

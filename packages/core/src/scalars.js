@@ -37,6 +37,12 @@ export const URLScalar = createValidatedScalar(
   },
 );
 
+const checkPositive = (value) => {
+  if (value <= 0) {
+    throw new Error('Value must be positive');
+  }
+};
+
 /**
  * PositiveInt scalar - validates positive integers
  * Type name: PositiveInt_Int
@@ -45,11 +51,7 @@ export const PositiveIntScalar = createValidatedScalar(
   'PositiveInt',
   'A positive integer',
   GraphQLInt,
-  (value) => {
-    if (value <= 0) {
-      throw new Error('Value must be positive');
-    }
-  },
+  checkPositive,
 );
 
 /**
@@ -60,11 +62,7 @@ export const PositiveFloatScalar = createValidatedScalar(
   'PositiveFloat',
   'A positive float',
   GraphQLFloat,
-  (value) => {
-    if (value <= 0) {
-      throw new Error('Value must be positive');
-    }
-  },
+  checkPositive,
 );
 
 // A null or omitted bound means no bound (#97). Other values keep JavaScript's comparison, so numeric strings work.

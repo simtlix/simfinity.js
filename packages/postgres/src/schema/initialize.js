@@ -156,15 +156,18 @@ const fromCatalog = (schema, name, catalog) => {
   return { columns: entry.columns, constraints: entry.constraints, indexes: entry.indexes };
 };
 
+// Whether a stored column differs from its description in type, collation, nullability, default, identity or generation.
+const columnDiffers = (stored, column) => stored.type !== column.type || stored.nullable !== column.nullable
+  || (column.collation && (stored.collation !== column.collation || stored.collation_schema !== 'pg_catalog'))
+  || normalizeExpression(stored.default) !== normalizeExpression(column.default || null) || stored.attidentity || stored.attgenerated;
+
 const validateBase = (schema, table, actual, triggers = []) => {
   const name = `${schema}.${table.name}`;
   if (!actual) mismatch(name, 'table is missing');
   if (actual.columns.length !== table.columns.length) mismatch(name, 'column set differs');
   for (const column of table.columns) {
     const stored = actual.columns.find((item) => item.name === column.name);
-    if (!stored || stored.type !== column.type || stored.nullable !== column.nullable
-      || (column.collation && (stored.collation !== column.collation || stored.collation_schema !== 'pg_catalog'))
-      || normalizeExpression(stored.default) !== normalizeExpression(column.default || null) || stored.attidentity || stored.attgenerated) {
+    if (!stored || columnDiffers(stored, column)) {
       mismatch(`${name}.${column.name}`, 'column type, collation, nullability or default differs');
     }
   }
@@ -496,7 +499,7 @@ const virtualLeftovers = (description, catalog, virtualFields) => {
     const ownedActual = former && catalog.tables.get(former);
     const [value, member = location.name] = location.path;
     const state = `__${value}_state`;
-    if (!actual || !ownedActual || table.columns.some((column) => column.name === state) || !has(actual, state)) continue;
+    if (!actual || !ownedActual || has(table, state) || !has(actual, state)) continue;
     // The member, or the value inside the owned table that holds it, had storage there.
     if (![member, generatedName('__field', member, 'present'), `__${member}_state`].some((name) => has(ownedActual, name))) continue;
     left.add(location.field);
@@ -507,8 +510,7 @@ const virtualLeftovers = (description, catalog, virtualFields) => {
     const actual = table && catalog.tables.get(table.name);
     if (!actual) continue;
     const state = `__${location.name}_state`;
-    const names = [location.name, generatedName('__field', location.name, 'present'), state].filter((name) => !table.columns.some((column) => column.name === name)
-      && actual.columns.some((column) => column.name === name));
+    const names = [location.name, generatedName('__field', location.name, 'present'), state].filter((name) => !has(table, name) && has(actual, name));
     if (!names.length) continue;
     left.add(location.field);
     columns.set(table.name, [...(columns.get(table.name) || []), ...names]);
@@ -574,9 +576,7 @@ const versionColumns = (description, catalog) => {
     if (column?.type === 'bigint') {
       const declaration = `${table.name} declares optimistic concurrency (extensions.concurrency), so its table needs the version column`;
       if (!stored) explanations.push(`${declaration}. Migrate it: ALTER TABLE ${target} ADD COLUMN "version" bigint NOT NULL DEFAULT 1;`);
-      else if (stored.type !== column.type || stored.nullable !== column.nullable
-        || (column.collation && (stored.collation !== column.collation || stored.collation_schema !== 'pg_catalog'))
-        || normalizeExpression(stored.default) !== normalizeExpression(column.default || null) || stored.attidentity || stored.attgenerated) {
+      else if (columnDiffers(stored, column)) {
         explanations.push(`${declaration} defined as bigint NOT NULL DEFAULT 1.`);
       }
     } else if (!column && stored?.type === 'bigint') {
@@ -683,7 +683,7 @@ export const initializeDatabase = async (pool, description, { mode = 'create' } 
     if (legacy.length) {
       console.warn(`Simfinity: PostgreSQL schema ${identifier(schema)} has btree indexes that earlier versions generated on [ID] list columns: ${legacy.join(', ')}. `
         + 'Each limits its list to about 167 identifiers and no generated query uses it. Once every process that uses this schema runs this version, drop them: '
-        + `${legacy.map((name) => `DROP INDEX CONCURRENTLY IF EXISTS ${name};`).join(' ')} See the upgrade notes at https://simtlix.github.io/simfinity.js/resources/compatibility.html`);
+        + `${legacy.map((name) => `DROP INDEX CONCURRENTLY IF EXISTS ${name};`).join(' ')} See the upgrade notes at ${UPGRADE_NOTES}`);
     }
     return { mode, created };
   } catch (error) {

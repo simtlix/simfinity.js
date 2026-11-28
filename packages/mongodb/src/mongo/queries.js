@@ -104,14 +104,40 @@ const buildRelationLookup = ({
   ],
 });
 
+// A scoped join: at most one target record among those the target scope admits.
+const buildScopedJoin = ({
+  collectionName, localField, foreignField, scope, alias,
+}) => ({
+  stages: [
+    {
+      $lookup: {
+        from: collectionName, localField, foreignField, pipeline: [...(scope?.stages ?? []), { $limit: 1 }], as: alias,
+      },
+    },
+    { $unwind: { path: `$${alias}`, preserveNullAndEmptyArrays: true } },
+  ],
+});
+
+// A sub-build's accumulator: its own aliases and serials, sharing the parent build's counters and compiled scopes.
+const subBuildIncluded = (build) => {
+  const included = {};
+  relationBuilds.set(included, { ...relationBuild(included), counts: build.counts, scopes: build.scopes });
+  return included;
+};
+
+// A quantified group's serial in its build, allocated on first use.
+const groupSerial = (build, group) => {
+  if (!build.serials.has(group)) build.serials.set(group, build.counts.serial++);
+  return build.serials.get(group);
+};
+
 const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // MongoDB rejects a $regex pattern longer than 32,764 UTF-8 bytes on the server (Location51091),
 // which would report a client's long value as an internal error. Escaping adds a byte to each
 // metacharacter and the operators add their anchors, so the limit applies to the compiled pattern.
 const MAX_REGEX_PATTERN_BYTES = 32764;
-// MongoDB rejects a regular expression longer than 32,764 UTF-8 bytes on the server (Location51091). `path` is the
-// condition's GraphQL path, for the message. Returns the pattern.
+// `path` is the condition's GraphQL path, for the message. Returns the pattern.
 const assertPatternBytes = (operator, pattern, path) => {
   const bytes = Buffer.byteLength(pattern, 'utf8');
   if (bytes > MAX_REGEX_PATTERN_BYTES) {
@@ -297,6 +323,9 @@ const hasScopeMarker = (construct) => construct != null && typeof construct === 
 // is an internal error, never a construct compiled with stored semantics.
 const detachedFilter = (message) => new SimfinityError(
   `${message}; only the runtime writes and fills client scope markers (docs/guide/middleware.md)`, 'DETACHED_CLIENT_FILTER', 500,
+);
+const markedNonEmptiness = (operator, path) => detachedFilter(
+  `${operator ?? 'EQ'} on ${path} carries a client scope marker, but is not an emptiness condition`,
 );
 
 // Where a value is: the Mongo key that reads it, its storage path relative to the documents of `model` (which
@@ -486,20 +515,9 @@ const buildEmptinessClause = async (gqltype, path, operator, value, construct, l
         });
       } else {
         alias = allocateRelationAlias(build, 'join', `${crossing} ${ctx.chain.join(',')}`);
-        lookups[alias] = {
-          stages: [
-            {
-              $lookup: {
-                from: target.collection.collectionName,
-                localField,
-                foreignField: '_id',
-                pipeline: [...(scope?.stages ?? []), { $limit: 1 }],
-                as: alias,
-              },
-            },
-            { $unwind: { path: `$${alias}`, preserveNullAndEmptyArrays: true } },
-          ],
-        };
+        lookups[alias] = buildScopedJoin({
+          collectionName: target.collection.collectionName, localField, foreignField: '_id', scope, alias,
+        });
       }
       parent = { key: alias, schemaPath: '', path: crossing };
       ctx.model = target;
@@ -571,10 +589,9 @@ const crossFramePath = async (gqltype, segments, scopes, build, lookups, include
         alias = allocateRelationAlias(build, 'join', `${comparison ? 'comparison:' : ''}${path} ${chain.join(',')}`);
         // A vector with a null target scope keeps every target. The chain alias isolates it
         // from a trusted join while its local key preserves the earlier restricted reference.
-        lookups[alias] = vector ? buildRelationLookup({ collectionName: target.collection.collectionName, localField, foreignField, alias }) : { stages: [
-          { $lookup: { from: target.collection.collectionName, localField, foreignField, pipeline: [...(scope?.stages ?? []), { $limit: 1 }], as: alias } },
-          { $unwind: { path: `$${alias}`, preserveNullAndEmptyArrays: true } },
-        ] };
+        lookups[alias] = vector
+          ? buildRelationLookup({ collectionName: target.collection.collectionName, localField, foreignField, alias })
+          : buildScopedJoin({ collectionName: target.collection.collectionName, localField, foreignField, scope, alias });
       }
       if (vector) multiplyingBuilds.add(included);
       vector = false;
@@ -594,12 +611,13 @@ const resolveConditionPath = async (gqltype, path, construct, included, ctx) => 
   // buildQueryTerms rejects the marker immediately after buildMatchesClause; group conditions
   // also retain their raw-condition guard. No accepted path parses or casts a value twice.
   if (!ctx?.inFrame && ctx?.deferOrdinaryRootMarkers === true) return resolveQueryPath(gqltype, path, included, ctx?.origin);
-  if (!ctx?.inFrame) throw detachedFilter(`${construct.operator ?? 'EQ'} on ${joinPath(ctx?.base, path)} carries a client scope marker, but is not an emptiness condition`);
-  const paths = crossingKeys(path.split('.'), { gqltype });
+  if (!ctx?.inFrame) throw markedNonEmptiness(construct.operator, joinPath(ctx?.base, path));
+  const segments = path.split('.');
+  const paths = crossingKeys(segments, { gqltype });
   const scopes = clientScopes(construct, `${construct.operator ?? 'EQ'} on ${joinPath(ctx.base, path)}`, paths);
   const aggregateClauses = {};
-  const crossed = await crossFramePath(gqltype, path.split('.').slice(0, -1), scopes, relationBuild(included), aggregateClauses, included, false, new Set(), ctx?.origin);
-  const resolved = resolveQueryPath(crossed.type, path.split('.').at(-1), included, crossed);
+  const crossed = await crossFramePath(gqltype, segments.slice(0, -1), scopes, relationBuild(included), aggregateClauses, included, false, new Set(), ctx.origin);
+  const resolved = resolveQueryPath(crossed.type, segments.at(-1), included, crossed);
   return { ...resolved, aggregateClauses: { ...aggregateClauses, ...resolved.aggregateClauses } };
 };
 
@@ -627,14 +645,13 @@ const elementSource = (ctx, documents, bindings) => {
 // concrete element; equal elements and nullable members do not need synthetic identities.
 const compileElementFrame = async (ctx, quantifier, group, crossed, scopes, lookups) => {
   const build = relationBuild(ctx.included);
-  if (!build.serials.has(group)) build.serials.set(group, build.counts.serial++);
-  const alias = allocateRelationAlias(build, 'frame', `element:${build.serials.get(group)}`);
+  const serial = groupSerial(build, group);
+  const alias = allocateRelationAlias(build, 'frame', `element:${serial}`);
   const name = group.path.split('.').at(-1);
   const type = getNamedType(crossed.type.getFields()[name].type);
   const source = `$${joinPath(crossed.parent.key, name)}`;
   const stages = [];
-  const included = {};
-  relationBuilds.set(included, { ...relationBuild(included), counts: build.counts, scopes: build.scopes });
+  const included = subBuildIncluded(build);
   const childCtx = {
     ...rewriteContext(type), base: joinPath(ctx.base, group.path), inFrame: true, element: true,
     ancestors: [...ctx.ancestors, ctx], stages, included, parentScopes: scopes,
@@ -650,7 +667,7 @@ const compileElementFrame = async (ctx, quantifier, group, crossed, scopes, look
   let bodyStages = stages;
   let match = quantifier === 'ALL' ? { $nor: [body] } : body;
   if (quantifier === 'ALL' && multiplyingBuilds.has(included)) {
-    const witness = allocateRelationAlias(build, 'frame', `element-body:${build.serials.get(group)}`);
+    const witness = allocateRelationAlias(build, 'frame', `element-body:${serial}`);
     const bindings = new Map();
     const bodySeed = elementSource(childCtx, ['$$ROOT'], bindings);
     bodyStages = [{ $lookup: { from: bodySeed.from, let: Object.fromEntries(bindings),
@@ -705,11 +722,9 @@ const compileFrame = async (ctx, quantifier, group) => {
   if (multiplyingPrefix && !anchor.length && !ctx.prefixIsolated && !emptyAll) {
     const model = getModel(ctx.gqltype);
     if (!model && !ctx.element) throw filterError(`Related model is not available for ${ctx.gqltype.name}`, 'INVALID_FILTER_PATH');
-    if (!build.serials.has(group)) build.serials.set(group, build.counts.serial++);
-    const alias = allocateRelationAlias(build, 'frame', `prefix:${build.serials.get(group)}`);
+    const alias = allocateRelationAlias(build, 'frame', `prefix:${groupSerial(build, group)}`);
     const stages = [];
-    const included = {};
-    relationBuilds.set(included, { ...relationBuild(included), counts: build.counts, scopes: build.scopes });
+    const included = subBuildIncluded(build);
     const positive = await compileFrame({ ...ctx, stages, included, prefixIsolated: true }, quantifier === 'NONE' ? 'ANY' : quantifier, group);
     if (quantifier === 'ALL' && !Object.keys(positive).length) return {};
     const bindings = new Map();
@@ -735,11 +750,10 @@ const compileFrame = async (ctx, quantifier, group) => {
   if (emptyAll) return {};
   // Allocate before compiling the body: descendants follow their parent's serial even though
   // their lookups live inside its pipeline. No quantified frame shares a 2b emptiness frame.
-  if (!build.serials.has(group)) build.serials.set(group, build.counts.serial++);
-  const alias = allocateRelationAlias(build, 'frame', `group:${build.serials.get(group)} ${path} ${[...crossed.chain, scope ? scope.token : '-'].join(',')}`);
+  const serial = groupSerial(build, group);
+  const alias = allocateRelationAlias(build, 'frame', `group:${serial} ${path} ${[...crossed.chain, scope ? scope.token : '-'].join(',')}`);
   const stages = [];
-  const included = {};
-  relationBuilds.set(included, { ...relationBuild(included), counts: build.counts, scopes: build.scopes });
+  const included = subBuildIncluded(build);
   const childCtx = {
     ...rewriteContext(targetType), base: joinPath(ctx.base, path), inFrame: true,
     ancestors: [...ctx.ancestors, ctx], stages, included, parentScopes: scopes,
@@ -752,7 +766,7 @@ const compileFrame = async (ctx, quantifier, group) => {
   let bodyStages = stages;
   let bodyMatch = quantifier === 'ALL' ? { $nor: [body] } : body;
   if (quantifier === 'ALL' && multiplyingBuilds.has(included)) {
-    const witness = allocateRelationAlias(build, 'frame', `body:${build.serials.get(group)}`);
+    const witness = allocateRelationAlias(build, 'frame', `body:${serial}`);
     bodyStages = [{ $lookup: {
       from: getModel(targetType).collection.collectionName, localField: '_id', foreignField: '_id',
       pipeline: [...stages, { $match: body }, { $limit: 1 }, { $project: { _id: 1 } }],
@@ -988,9 +1002,10 @@ const buildComparisonClause = async (gqltype, path, rightPath, condition, includ
     }
     expression = { $cond: [{ $and: [{ $eq: [{ $type: l }, 'string'] }, { $eq: [{ $type: r }, 'string'] }] }, text, false] };
   } else {
+    const bsonType = a.scalar === 'String' ? 'string' : 'date';
     const valid = ['Int', 'Float'].includes(a.scalar)
       ? { $and: [{ $isNumber: l }, { $isNumber: r }] }
-      : { $and: [{ $eq: [{ $type: l }, a.scalar === 'String' ? 'string' : 'date'] }, { $eq: [{ $type: r }, a.scalar === 'String' ? 'string' : 'date'] }] };
+      : { $and: [{ $eq: [{ $type: l }, bsonType] }, { $eq: [{ $type: r }, bsonType] }] };
     expression = { $cond: [valid, { [`$${operator.toLowerCase()}`]: [l, r] }, false] };
   }
   return { aggregateClauses: lookups, matchesClauses: [{ $expr: expression }] };
@@ -1027,7 +1042,10 @@ const buildMatchesClause = (resolved, operator, value, path) => {
     if (item === null && collectionOperator) throw filterError(`${op} does not accept null elements`);
     return castFilterValue(item, resolved);
   };
-  const coerced = collectionOperator ? value.map(cast) : op === 'LIKE' ? value : cast(value);
+  let coerced;
+  if (collectionOperator) coerced = value.map(cast);
+  else if (op === 'LIKE') coerced = value;
+  else coerced = cast(value);
   if (op === 'EQ') return { [resolved.mongoPath]: coerced };
   if (op === 'IN' || op === 'NIN') return { [resolved.mongoPath]: { [op === 'IN' ? '$in' : '$nin']: coerced } };
   if (op === 'CONTAINS_ALL') return { [resolved.mongoPath]: { $all: coerced } };
@@ -1094,9 +1112,7 @@ const buildQueryTerms = async (filterField, qlField, fieldName, gqltype, aggrega
     const resolved = await resolveConditionPath(gqltype, path, isObject ? term : null, aggregationsIncluded, ctx);
     Object.assign(aggregateClauses, resolved.aggregateClauses);
     matchesClauses.push(buildMatchesClause(resolved, term.operator, term.value, path));
-    if (isObject && hasScopeMarker(term) && !ctx?.inFrame) {
-      throw detachedFilter(`${term.operator ?? 'EQ'} on ${path} carries a client scope marker, but is not an emptiness condition`);
-    }
+    if (isObject && hasScopeMarker(term) && !ctx?.inFrame) throw markedNonEmptiness(term.operator, path);
   }
   return { aggregateClauses, matchesClauses };
 };
@@ -1168,9 +1184,7 @@ const buildFilterGroupMatch = async (rawFilterGroup, gqltype, aggregateClauses, 
       }
 
       const result = await buildQueryTerms(filterInput, qlField, condition.field, gqltype, aggregationsIncluded, ctx);
-      if (hasScopeMarker(rawCondition) && !ctx.inFrame) {
-        throw detachedFilter(`${condition.operator ?? 'EQ'} on ${path} carries a client scope marker, but is not an emptiness condition`);
-      }
+      if (hasScopeMarker(rawCondition) && !ctx.inFrame) throw markedNonEmptiness(condition.operator, path);
       appendLookups(aggregateClauses, aggregationsIncluded, result.aggregateClauses);
       for (const matchClause of Object.values(result.matchesClauses)) {
         for (const [matchKey, match] of Object.entries(matchClause)) {
@@ -1370,8 +1384,8 @@ const buildAggregationQuery = async (input, gqltype, aggregationExpression) => {
   if (sortTerms) {
     const sortObject = {};
     sortTerms.forEach((sortTerm) => {
-      const field = sortTerm.field || 'groupId';
-      const sortFieldPath = factNames.has(field) ? `facts.${field}` : 'groupId';
+      // validateSortTerms accepts only a non-empty field path.
+      const sortFieldPath = factNames.has(sortTerm.field) ? `facts.${sortTerm.field}` : 'groupId';
       sortObject[sortFieldPath] = sortTerm.order === 'ASC' ? 1 : -1;
     });
     aggregateClauses.push({ $sort: sortObject });

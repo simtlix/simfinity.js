@@ -21,6 +21,9 @@ const REFERENCE_EMPTINESS = true;
 const SCOPE_KINDS = ['predicate', 'and', 'or', 'quantified'];
 // Entity identities use UUID operands even when GraphQL exposes id as String; embedded ids keep their scalar.
 const operandField = (field, identity) => (identity ? { ...field, scalar: 'ID' } : field);
+// Whether the path `steps`, read in `frame`, ends at a record identity rather than at an embedded id.
+const isIdentityPath = (steps, frame) => ['id', '_id'].includes(steps.at(-1).name)
+  && (steps.length === 1 ? !frame.element && !frame.table?.ownership : steps.at(-2).kind !== 'embedded');
 
 // The case-insensitive text operators compare the case fold of both sides (see case-fold.js), so an application
 // index serves them only on that expression, which caseFoldExpression writes.
@@ -158,7 +161,7 @@ const compileSelect = (models, database, plan, extra, configuration, batched) =>
   };
   const project = (context, steps) => {
     const [field, ...rest] = steps;
-    const owned = context.table && database.tables.find((item) => item.ownership?.ownerTable === context.table.name && item.ownership.field === field.name);
+    const owned = ownedOf(context, field);
     if (owned) {
       const name = alias();
       const value = project({ table: owned, alias: name, json: null }, rest);
@@ -173,8 +176,7 @@ const compileSelect = (models, database, plan, extra, configuration, batched) =>
       const identity = !context.table.ownership && ['id', '_id'].includes(field.name);
       const column = context.table.columns.find((item) => item.name === (identity ? 'id' : field.storageName));
       const sql = col(context.alias, column.name);
-      value = `COALESCE(${nativeJSON(field, sql)}, 'null'::jsonb)`;
-      if (column.presenceColumn) value = `CASE WHEN ${sql} IS NOT NULL OR ${col(context.alias, column.presenceColumn)} THEN ${value} END`;
+      if (column.presenceColumn) value = `CASE WHEN ${sql} IS NOT NULL OR ${col(context.alias, column.presenceColumn)} THEN COALESCE(${nativeJSON(field, sql)}, 'null'::jsonb) END`;
       else value = nativeJSON(field, sql);
     }
     if (!rest.length) return context.json ? dateJSON(field, value) : value;
@@ -192,11 +194,22 @@ const compileSelect = (models, database, plan, extra, configuration, batched) =>
   };
   const path = (parts, usage = 'filter', frame = rootFrame, joins = null, bound = null) => {
     const steps = usage === 'sort' ? sortPath(parts, frame) : stepsOf(frame, parts);
-    let context = bound ? bound.context : joins && usage !== 'cross' ? cross(frame, parts.slice(0, -1), joins) : contextOf(frame);
+    let context;
+    let start;
+    if (bound) {
+      context = bound.context;
+      start = bound.index;
+    } else if (joins && usage !== 'cross') {
+      context = cross(frame, parts.slice(0, -1), joins);
+      start = steps.length - 1;
+    } else {
+      context = contextOf(frame);
+      start = 0;
+    }
     const chain = bound?.chain ?? [];
     let scoped = chain.some((scope) => scope !== null);
     const chainKey = (key) => `scoped ${key} ${scopeIdentity(chain, identities)}`;
-    for (let index = bound ? bound.index : joins && usage !== 'cross' ? steps.length - 1 : 0; index < steps.length; index++) {
+    for (let index = start; index < steps.length; index++) {
       const field = steps[index];
       const key = parts.slice(0, index + 1).join('.');
       const last = usage !== 'cross' && index === steps.length - 1;
@@ -207,7 +220,7 @@ const compileSelect = (models, database, plan, extra, configuration, batched) =>
       }
       if (field.kind === 'embedded') {
         if (last) unsupported('Whole embedded objects cannot be sorted or aggregated');
-        const owned = context.table && database.tables.find((item) => item.ownership?.ownerTable === context.table.name && item.ownership.field === field.name);
+        const owned = ownedOf(context, field);
         if (owned) {
           const ownerAlias = context.alias;
           const ownerId = col(ownerAlias, context.table.primaryKey.columns[0]);
@@ -673,8 +686,7 @@ const compileSelect = (models, database, plan, extra, configuration, batched) =>
         collections.push(prefix);
       }
     }
-    const identity = ['id', '_id'].includes(leaf.name) && (steps.length === 1 ? !frame.element && !frame.table?.ownership : steps.at(-2).kind !== 'embedded');
-    return { field: { ...leaf, identity }, collections };
+    return { field: { ...leaf, identity: isIdentityPath(steps, frame) }, collections };
   };
   const comparisonRead = (parts, frame, joins) => {
     const steps = stepsOf(frame, parts);
@@ -751,7 +763,8 @@ const compileSelect = (models, database, plan, extra, configuration, batched) =>
       const equality = a.list
         ? `((${rightSQL} IS NULL AND ${leftSQL} IS NULL) OR array_position(${leftSQL}, ${rightSQL}) IS NOT NULL)`
         : `${leftSQL} IS NOT DISTINCT FROM ${rightSQL}`;
-      return `(${operator === 'NE' ? a.list ? `NOT (${equality})` : `${leftSQL} IS DISTINCT FROM ${rightSQL}` : equality})`;
+      if (operator === 'EQ') return `(${equality})`;
+      return `(${a.list ? `NOT (${equality})` : `${leftSQL} IS DISTINCT FROM ${rightSQL}`})`;
     }
     const ordering = { LT: '<', LTE: '<=', GT: '>', GTE: '>=' }[operator];
     let condition;
@@ -779,9 +792,7 @@ const compileSelect = (models, database, plan, extra, configuration, batched) =>
         // Only this already-rejected request needs a non-crossing native-value checkpoint. Accepted
         // requests retain path/scope compilation before encoding, including its bind order and single coercion.
         const steps = stepsOf(frame, node.path);
-        const leaf = steps.at(-1);
-        const identity = ['id', '_id'].includes(leaf.name) && (steps.length === 1 ? !frame.element && !frame.table?.ownership : steps.at(-2).kind !== 'embedded');
-        const field = operandField(leaf, identity);
+        const field = operandField(steps.at(-1), isIdentityPath(steps, frame));
         // The placeholders are never emitted: detached() follows. They must be non-empty, because textPredicate and the IIN
         // branch fold `uncollated` with caseFoldExpression, which rejects an empty expression (case-fold.js:60).
         predicate({ field, type: storageTypes[field.scalar], list: field.list, sql: 'NULL', uncollated: 'NULL' }, node.operator, node.value, negated);
@@ -847,9 +858,9 @@ const compileSelect = (models, database, plan, extra, configuration, batched) =>
     }
   } else for (const term of plan.sort) {
     const expression = path(term.path, 'sort');
-    const key = expression.sql;
-    if (expression.sortKey) { order.push(`${expression.sortKey(term.order)} ${term.order} NULLS ${term.order === 'ASC' ? 'FIRST' : 'LAST'}`); continue; }
-    order.push(expression.notNull && !explicitNullsOrder ? `${key} ${term.order}` : `${key} ${term.order} NULLS ${term.order === 'ASC' ? 'FIRST' : 'LAST'}`);
+    const nulls = ` NULLS ${term.order === 'ASC' ? 'FIRST' : 'LAST'}`;
+    if (expression.sortKey) order.push(`${expression.sortKey(term.order)} ${term.order}${nulls}`);
+    else order.push(`${expression.sql} ${term.order}${expression.notNull && !explicitNullsOrder ? '' : nulls}`);
   }
   // Laterals follow every join, so their expressions can read the root row and any joined alias.
   const lateralSQL = [...laterals.values()].map((item) => ` CROSS JOIN LATERAL (SELECT ${item.sql} AS value OFFSET 0) ${item.alias}`).join('');

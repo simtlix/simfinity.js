@@ -871,13 +871,8 @@ const aggregationResultTypeFor = (valueType) => {
   return applicationJSONResultTypes.get(valueType);
 };
 
-const isNonNullOfType = (fieldEntryType, graphQLType) => {
-  let isOfType = false;
-  if (fieldEntryType instanceof GraphQLNonNull) {
-    isOfType = fieldEntryType.ofType instanceof graphQLType;
-  }
-  return isOfType;
-};
+const isNonNullOfType = (fieldEntryType, graphQLType) => fieldEntryType instanceof GraphQLNonNull
+  && fieldEntryType.ofType instanceof graphQLType;
 
 const unwrapNonNull = (type) => (type instanceof GraphQLNonNull ? type.ofType : type);
 const isAbstractOutputType = (type) => type instanceof GraphQLInterfaceType || type instanceof GraphQLUnionType;
@@ -1113,7 +1108,7 @@ const buildInputType = (gqltype, reachable) => {
 
     if (!isReadOnlyField(fieldEntry)) {
       const hasStateMachine = !!typesDict.types[gqltype.name].stateMachine;
-      const stateFieldManagedByStateMachine = !!(fieldEntryName === 'state' && hasStateMachine);
+      const stateFieldManagedByStateMachine = fieldEntryName === 'state' && hasStateMachine;
 
       if (!stateFieldManagedByStateMachine) {
         if (fieldEntry.type instanceof GraphQLScalarType
@@ -1123,16 +1118,14 @@ const buildInputType = (gqltype, reachable) => {
           if (fieldEntryName !== 'id') {
             fieldArg.type = fieldEntry.type;
           }
-          fieldArgForUpdate.type = fieldEntry.type instanceof GraphQLNonNull
-            ? fieldEntry.type.ofType : fieldEntry.type;
+          fieldArgForUpdate.type = unwrapNonNull(fieldEntry.type);
           if (fieldEntryName === 'id' && unwrapNonNull(fieldEntry.type) === GraphQLID) {
             fieldArgForUpdate.type = new GraphQLNonNull(GraphQLID);
           }
         } else if (fieldEntry.type instanceof GraphQLObjectType
           || isNonNullOfType(fieldEntry.type, GraphQLObjectType)) {
           if (fieldEntry.extensions && fieldEntry.extensions.relation) {
-            const fieldEntryNameValue = fieldEntry.type instanceof GraphQLNonNull
-              ? fieldEntry.type.ofType.name : fieldEntry.type.name;
+            const fieldEntryNameValue = unwrapNonNull(fieldEntry.type).name;
             if (!fieldEntry.extensions.relation.embedded) {
               fieldArg.type = fieldEntry.type instanceof GraphQLNonNull
                 ? new GraphQLNonNull(IdInputType) : IdInputType;
@@ -1427,9 +1420,7 @@ const materializeModel = async (args, gqltype, linkToParent, operation, session)
           if (!fieldEntry.extensions.relation.embedded) {
             modelArgs[getFieldStorageName(fieldEntryName, fieldEntry)] = adapter.castId(fieldValue.id);
           } else {
-            const fieldType = fieldEntry.type instanceof GraphQLNonNull
-              ? fieldEntry.type.ofType : fieldEntry.type;
-            modelArgs[fieldEntryName] = (await materializeModel(fieldValue, fieldType,
+            modelArgs[fieldEntryName] = (await materializeModel(fieldValue, unwrapNonNull(fieldEntry.type),
               null, operation, session)).modelArgs;
           }
         } else {
@@ -1445,7 +1436,7 @@ const materializeModel = async (args, gqltype, linkToParent, operation, session)
           && fieldEntry.extensions.relation) {
           if (!fieldEntry.extensions.relation.embedded) {
             collectionFields[fieldEntryName] = fieldValue;
-          } else if (fieldEntry.extensions.relation.embedded) {
+          } else {
             const collectionEntries = [];
 
             for (const element of fieldValue) {
@@ -3213,12 +3204,11 @@ const loadChildren = (type, connection, parentId, args, context) => {
     }
     group = { connection, args: snapshot, parents: new Map() };
     groups.set(groupKey, group);
-    const created = group;
     // As for references, flush once the promise jobs queued so far have run.
     Promise.resolve().then(() => process.nextTick(() => {
       groups.delete(groupKey);
       if (!groups.size && byType.get(type) === groups) byType.delete(type);
-      flushChildren(type, created, context);
+      flushChildren(type, group, context);
     }));
   }
   return new Promise((resolve, reject) => {
@@ -3591,8 +3581,7 @@ const buildRootQuery = (name, includedTypes, aggregationResultType = QLTypeAggre
 
   for (const type of Object.values(typesDict.types)) {
     if (!shouldNotBeIncludedInSchema(includedTypes, type.gqltype)) {
-      const wasAddedAsNoEnpointType = !type.simpleEntityEndpointName;
-      if (!wasAddedAsNoEnpointType) {
+      if (type.simpleEntityEndpointName) {
         rootQueryArgs.fields[type.simpleEntityEndpointName] = {
           type: type.gqltype,
           args: { id: { type: GraphQLID } },
@@ -3666,10 +3655,9 @@ const markReferencedTypesForModelGeneration = () => {
 
       const relatedType = unwrapListAndNonNull(fieldEntry.type);
       const relatedTypeInfo = typesDict.types[relatedType.name];
-      if (relatedTypeInfo) referenced.add(relatedTypeInfo);
-      if (relatedTypeInfo && !relatedTypeInfo.endpoint) {
-        relatedTypeInfo.needsModel = true;
-      }
+      if (!relatedTypeInfo) return;
+      referenced.add(relatedTypeInfo);
+      if (!relatedTypeInfo.endpoint) relatedTypeInfo.needsModel = true;
     });
   });
   return referenced;
@@ -4836,7 +4824,8 @@ const autoGenerateResolvers = (gqltype) => {
 
       fieldEntry.args = formatArgs(Object.entries(argsObject));
       claimRelationField(fieldEntry, async (parent, args, context) => {
-        if (!relatedTypeInfo || !relatedTypeInfo.model) {
+        // requireRegisteredType has thrown already for an unregistered type.
+        if (!relatedTypeInfo.model) {
           throw new Error(`Related type ${relatedType.name} not found or not connected. Make sure it's connected with simfinity.connect() or simfinity.addNoEndpointType().`);
         }
         const params = await prepareRead(relatedTypeInfo, args, context, 'find');

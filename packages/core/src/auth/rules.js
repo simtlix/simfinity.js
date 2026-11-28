@@ -105,7 +105,7 @@ export const requireAuth = (userPath = 'user') => {
 export const requireRole = (role, options = {}) => {
   // Copy the list, so changing the caller's array later cannot bypass this validation.
   const roles = Object.freeze(Array.isArray(role) ? Array.from(role) : [role]);
-  if (roles.length === 0 || Array.from(roles).some(value => typeof value !== 'string' || value.length === 0)) {
+  if (roles.length === 0 || roles.some(value => typeof value !== 'string' || value.length === 0)) {
     throw new TypeError('Required roles must be a nonempty string or array of nonempty strings');
   }
   const { userPath = 'user', rolePath = 'role' } = options;
@@ -159,7 +159,7 @@ export const requirePermission = (permission, options = {}) => {
   // Copy the list, so changing the caller's array later cannot bypass this validation.
   const requiredPermissions = Object.freeze(Array.isArray(permission) ? Array.from(permission) : [permission]);
   if (requiredPermissions.length === 0
-    || Array.from(requiredPermissions).some(perm => typeof perm !== 'string' || perm.length === 0)) {
+    || requiredPermissions.some(perm => typeof perm !== 'string' || perm.length === 0)) {
     throw new TypeError('Required permissions must be a nonempty string or array of nonempty strings');
   }
   const { userPath = 'user', permissionsPath = 'permissions' } = options;

@@ -5,6 +5,7 @@ let queryMaxReferenceFrames = 10;
 let queryMaxFrameNesting = 3;
 
 const isPositiveSafeInteger = (value) => Number.isSafeInteger(value) && value >= 1;
+const invalidLimits = (message) => { throw new SimfinityError(message, 'INVALID_QUERY_LIMITS', 400); };
 
 // Process-wide. Each omitted option takes its default again, and every option is checked before any
 // is assigned, so a call that fails keeps every current limit. `maxReferenceFrames` caps, per resolver
@@ -12,18 +13,12 @@ const isPositiveSafeInteger = (value) => Number.isSafeInteger(value) && value >=
 export const configureQueryLimits = (options = {}) => {
   if (!options || typeof options !== 'object' || Array.isArray(options)
     || ![Object.prototype, null].includes(Object.getPrototypeOf(options))) {
-    throw new SimfinityError('Query limit options must be a plain object', 'INVALID_QUERY_LIMITS', 400);
+    invalidLimits('Query limit options must be a plain object');
   }
   const { maxPageSize = 1000, maxReferenceFrames = 10, maxFrameNesting = 3 } = options;
-  if (!isPositiveSafeInteger(maxPageSize)) {
-    throw new SimfinityError('maxPageSize must be a positive safe integer', 'INVALID_QUERY_LIMITS', 400);
-  }
-  if (!isPositiveSafeInteger(maxReferenceFrames)) {
-    throw new SimfinityError('maxReferenceFrames must be a positive safe integer', 'INVALID_QUERY_LIMITS', 400);
-  }
-  if (!isPositiveSafeInteger(maxFrameNesting)) {
-    throw new SimfinityError('maxFrameNesting must be a positive safe integer', 'INVALID_QUERY_LIMITS', 400);
-  }
+  if (!isPositiveSafeInteger(maxPageSize)) invalidLimits('maxPageSize must be a positive safe integer');
+  if (!isPositiveSafeInteger(maxReferenceFrames)) invalidLimits('maxReferenceFrames must be a positive safe integer');
+  if (!isPositiveSafeInteger(maxFrameNesting)) invalidLimits('maxFrameNesting must be a positive safe integer');
   queryMaxPageSize = maxPageSize;
   queryMaxReferenceFrames = maxReferenceFrames;
   queryMaxFrameNesting = maxFrameNesting;

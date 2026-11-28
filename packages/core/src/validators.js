@@ -10,7 +10,6 @@ import { compilePattern, matchesPattern } from './scalars/pattern.js';
  * but if a value is provided, it must be valid.
  */
 const createValidator = (validatorFn, required = false) => {
-  // Validator for CREATE operations - value is required if required=true
   const validateCreate = async (typeName, fieldName, value, session) => {
     if (required && (value === null || value === undefined)) {
       throw new SimfinityError(`${fieldName} is required`, 'VALIDATION_ERROR', 400);
@@ -20,21 +19,18 @@ const createValidator = (validatorFn, required = false) => {
     }
   };
 
-  // Validator for UPDATE operations - value is optional
+  // A missing value on update means the field is not being updated.
   const validateUpdate = async (typeName, fieldName, value, session) => {
-    // Skip validation if value is not provided (field is not being updated)
     if (value === null || value === undefined) {
       return;
     }
-    // If value is provided, validate it
     await validatorFn(typeName, fieldName, value, session);
   };
 
   const validatorCreate = { validate: validateCreate };
   const validatorUpdate = { validate: validateUpdate };
 
-  // Return validations for both CREATE and UPDATE operations
-  // Also support 'save'/'update' for backward compatibility (though code uses CREATE/UPDATE)
+  // 'save'/'update' are kept for backward compatibility; the runtime reads CREATE/UPDATE.
   return {
     CREATE: [validatorCreate],
     UPDATE: [validatorUpdate],

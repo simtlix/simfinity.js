@@ -6,6 +6,7 @@ import { identifier, literal, generatedName, invalid } from './sql.js';
 
 const scalarTypes = { ID: 'uuid', Version: 'bigint', String: 'text', Enum: 'text', Int: 'integer', Float: 'double precision', Boolean: 'boolean', DateTime: 'timestamp with time zone', Embedded: 'jsonb' };
 const physicalType = (column) => `${scalarTypes[column.scalar]}${column.list ? '[]' : ''}`;
+const textArray = (values) => `ARRAY[${values.map((value) => `${literal(value)}::text`).join(', ')}]`;
 const physicalDefault = (value) => value.kind === 'identity' ? 'gen_random_uuid()' : typeof value.value === 'string' ? `${literal(value.value)}::text` : String(value.value);
 // The first value is the default, which keeps the 3.5.9 description.
 const option = (name, value, values) => {
@@ -81,9 +82,9 @@ export const describeRelationalSchema = (plan, options) => {
     if (check.kind === 'presentWhenItem') expression = `(NOT ${identifier('__item_present')}) OR (${column} = 'present'::text)`;
     else if (check.kind === 'requiredWhenItem') expression = `(NOT ${identifier('__item_present')}) OR (${column} IS NOT NULL)`;
     else if (check.kind === 'nonnegative') expression = `${column} >= 0`;
-    else if (check.kind === 'state') expression = `${column} = ANY (ARRAY[${check.values.map((value) => `${literal(value)}::text`).join(', ')}])`;
+    else if (check.kind === 'state') expression = `${column} = ANY (${textArray(check.values)})`;
     else if (check.kind === 'enum') {
-      const values = `ARRAY[${check.values.map((value) => `${literal(value)}::text`).join(', ')}]`;
+      const values = textArray(check.values);
       expression = check.list ? `array_remove(${column}, NULL::text) <@ ${values}` : `${column} = ANY (${values})`;
     } else if (check.kind === 'itemsRequired') expression = `array_position(${column}, NULL::${scalarTypes[check.scalar]}) IS NULL`;
     else invalid(`Unsupported relational check: ${check.kind}`);

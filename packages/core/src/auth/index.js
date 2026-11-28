@@ -234,14 +234,8 @@ const getFieldRules = (permissions, typeName, fieldName) => {
  */
 const executeRule = async (rule, parent, args, ctx, info) => {
   const result = await rule(parent, args, ctx, info);
-
-  // void/undefined/true means allow
-  if (result === undefined || result === true) {
-    return true;
-  }
-
-  // false means deny
-  return false;
+  // Only true or void grants access.
+  return result === undefined || result === true;
 };
 
 /**
@@ -310,22 +304,19 @@ export const createAuthMiddleware = (permissions, options = {}) => {
 
   const log = debug ? console.log.bind(console, '[auth]') : () => {};
 
-  /**
-   * The middleware generator function
-   * Returns a middleware object keyed by type name, each containing field resolvers
-   */
   return async (resolve, parent, args, ctx, info) => {
     if (isExemptMetadataType(permissions, info.parentType)) return resolve(parent, args, ctx, info);
     const typeName = info.parentType.name;
     const fieldName = info.fieldName;
+    const key = `${typeName}.${fieldName}`;
 
-    log(`Checking ${typeName}.${fieldName}`);
+    log(`Checking ${key}`);
 
     const field = info.parentType?.getFields?.()[fieldName];
     // The transaction field runs other roots, whose rules this middleware never sees.
     if (field?.extensions?.simfinityTransaction != null) {
-      log(`The middleware cannot authorize the operations of ${typeName}.${fieldName}`);
-      throw new ForbiddenError(`Access denied to ${typeName}.${fieldName}`);
+      log(`The middleware cannot authorize the operations of ${key}`);
+      throw new ForbiddenError(`Access denied to ${key}`);
     }
 
     // Get rules for this field
@@ -334,10 +325,10 @@ export const createAuthMiddleware = (permissions, options = {}) => {
 
     // If no rules found, apply default policy
     if (rules === null) {
-      log(`No rules for ${typeName}.${fieldName}, applying default policy: ${defaultPolicy}`);
+      log(`No rules for ${key}, applying default policy: ${defaultPolicy}`);
 
       if (defaultPolicy === 'DENY') {
-        throw new ForbiddenError(`Access denied to ${typeName}.${fieldName}`);
+        throw new ForbiddenError(`Access denied to ${key}`);
       }
 
       // ALLOW - proceed to resolver
@@ -347,18 +338,18 @@ export const createAuthMiddleware = (permissions, options = {}) => {
 
     // Execute all rules (AND logic - all must pass)
     for (const rule of rules) {
-      log(`Executing rule for ${typeName}.${fieldName}`);
+      log(`Executing rule for ${key}`);
 
       const allowed = await executeRule(rule, parent, args, ctx, info);
 
       if (!allowed) {
-        log(`Rule denied access to ${typeName}.${fieldName}`);
-        throw new ForbiddenError(`Access denied to ${typeName}.${fieldName}`);
+        log(`Rule denied access to ${key}`);
+        throw new ForbiddenError(`Access denied to ${key}`);
       }
     }
 
     await authorizeQueryPaths(permissions, defaultPolicy, info.schema, query, args, ctx, info);
-    log(`Access granted to ${typeName}.${fieldName}`);
+    log(`Access granted to ${key}`);
 
     // All rules passed - proceed to resolver
     return resolve(parent, args, ctx, info);

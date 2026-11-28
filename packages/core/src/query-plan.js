@@ -97,8 +97,9 @@ const walkQueryEntries = (args, operation, { paths = false, gqltype, expandMembe
       entries.push({ ...entry, segments, relative: segments.slice(frame.base.length), member: true });
     }
   };
+  const parentOperand = (item) => typeof item.valuePath === 'string' && item.valuePath.startsWith('$parent.');
   const operandPath = (item, prefix = '') => hasValuePath(item)
-    ? (prefix && !(typeof item.valuePath === 'string' && item.valuePath.startsWith('$parent.')) ? `${prefix}.${item.valuePath}` : item.valuePath) : undefined;
+    ? (prefix && !parentOperand(item) ? `${prefix}.${item.valuePath}` : item.valuePath) : undefined;
   const addPredicatePaths = (path, item, frame, container, group = null, prefix = '') => {
     const comparison = hasValuePath(item) || item?.__operand != null;
     addPath(path, frame, container, group, item?.operator ?? 'EQ', comparison ? item : item ?? null,
@@ -107,7 +108,7 @@ const walkQueryEntries = (args, operation, { paths = false, gqltype, expandMembe
     let origin = frame;
     let right = item.__operand ? item.__operand.path?.join('.') : operandPath(item, prefix);
     let binding = item.__operand?.container;
-    if (!item.__operand && gqltype && typeof item.valuePath === 'string' && item.valuePath.startsWith('$parent.')) {
+    if (!item.__operand && gqltype && parentOperand(item)) {
       const resolved = resolveComparisonContext(item.valuePath, queryEntryContext(frame, { gqltype }), prefix);
       binding = resolved.container;
       right = resolved.path.join('.');
@@ -132,7 +133,7 @@ const walkQueryEntries = (args, operation, { paths = false, gqltype, expandMembe
       rawPath,
       value: item.value,
       hasValue: Object.hasOwn(item, 'value'),
-      ...(hasValuePath(item) ? { hasValuePath: true, valuePath: operandPath(item, prefix), ...(prefix && typeof item.valuePath === 'string' && item.valuePath.startsWith('$parent.') ? { valuePathPrefix: prefix } : {}) } : {}),
+      ...(hasValuePath(item) ? { hasValuePath: true, valuePath: operandPath(item, prefix), ...(prefix && parentOperand(item) ? { valuePathPrefix: prefix } : {}) } : {}),
       ...(Object.hasOwn(item, '__operand') ? { operand: item.__operand } : {}),
       ambiguous: form === 'condition' && typeof field === 'string' && field.includes('.') && !isPathless(rawPath),
       depth,
@@ -340,7 +341,7 @@ export const createQueryPlan = (models, entityName, source = {}, {
     const paths = [...Object.keys(targets), ...anchors];
     if (!paths.length) detached(`${label} carries a client scope marker, but reads no reference or collection`);
     const scopes = marker?.scopes;
-    if (!scopes || typeof scopes !== 'object' || Array.isArray(scopes)) detached(`${label} carries a client scope marker whose scopes are not filled`);
+    if (!isObject(scopes)) detached(`${label} carries a client scope marker whose scopes are not filled`);
     const lifted = {};
     for (const path of paths) {
       if (!Object.hasOwn(scopes, path) || scopes[path] === undefined) detached(`${label} carries a client scope marker without the scope of ${path}`);
@@ -356,9 +357,17 @@ export const createQueryPlan = (models, entityName, source = {}, {
     return lifted;
   };
   const hasMarker = (construct) => construct != null && typeof construct === 'object' && Object.hasOwn(construct, '__scope');
+  const assertSupported = (operator) => {
+    if (allowed && !allowed.has(operator)) fail(`The ${operator} filter operator is not supported by this query compiler`, 'UNSUPPORTED_QUERY');
+  };
+  const scopeTargets = (paths, context) => Object.fromEntries([...new Set(paths.flatMap((item) => crossingKeys(item, context)))].map((key) => [key, modelSteps(context, key).at(-1).target]));
+  // J collections retain their existing aggregate row. Validate their provenance, but only
+  // references become scoped joins; an empty collection scope must not lose the marker.
+  const collectionAnchors = (paths, context) => [...new Set(paths.flatMap((parts) => modelSteps(context, parts)
+    .flatMap((step, index) => step.kind === 'collection' ? [parts.slice(0, index + 1).join('.')] : [])))];
   // Rule 1 has resolved the path; rule 2 is the compiler's operators, rules 3 to 6 describeEmptiness's.
   const emptiness = (path, steps, operator, value, construct, frameContext) => {
-    if (allowed && !allowed.has(operator)) fail(`The ${operator} filter operator is not supported by this query compiler`, 'UNSUPPORTED_QUERY');
+    assertSupported(operator);
     const segments = Array.isArray(path) ? path : path.split('.');
     const options = {
       operator, value, path: segments.join('.'), referenceEmptiness: references,
@@ -382,7 +391,7 @@ export const createQueryPlan = (models, entityName, source = {}, {
       fail(`Filter on object field ${path} requires a scalar path`, steps.length > 1 ? 'INVALID_FILTER_PATH' : 'MISSING_FILTER_PATH');
     }
     if (!isQueryOperator(op)) fail(`Unknown filter operator: ${op}`, 'INVALID_FILTER_OPERATOR');
-    if (allowed && !allowed.has(op)) fail(`The ${op} filter operator is not supported by this query compiler`, 'UNSUPPORTED_QUERY');
+    assertSupported(op);
     const comparison = hasValuePath(construct) || construct?.__operand !== undefined;
     if (comparison) {
       const internal = construct.__operand;
@@ -397,17 +406,12 @@ export const createQueryPlan = (models, entityName, source = {}, {
       modelSteps(rightContext, rightPath);
       const segments = Array.isArray(path) ? path : path.split('.');
       const node = { kind: 'predicate', path: segments, operator: op, value: null, operand: { up, path: rightPath, ...(container ? { container } : {}) } };
-      const scopeTargets = (paths, entity) => Object.fromEntries([...new Set(paths.flatMap((item) => crossingKeys(item, entity)))].map((key) => [key, modelSteps(entity, key).at(-1).target]));
-      // J collections retain their existing aggregate row. Validate their provenance, but only
-      // references become scoped joins; an empty collection scope must not lose the marker.
-      const anchors = (paths, entity) => [...new Set(paths.flatMap((parts) => modelSteps(entity, parts)
-        .flatMap((step, index) => step.kind === 'collection' ? [parts.slice(0, index + 1).join('.')] : [])))];
       if (hasMarker(construct)) {
         const paths = up || container ? [segments] : [segments, rightPath];
-        node.joins = liftScopes(construct.__scope, scopeTargets(paths, frameContext), segments, op, anchors(paths, frameContext));
+        node.joins = liftScopes(construct.__scope, scopeTargets(paths, frameContext), segments, op, collectionAnchors(paths, frameContext));
       }
       if (internal && Object.hasOwn(internal, 'scopes')) {
-        node.operand.joins = liftScopes({ scopes: internal.scopes }, scopeTargets([rightPath], rightContext), rightPath, op, anchors([rightPath], rightContext));
+        node.operand.joins = liftScopes({ scopes: internal.scopes }, scopeTargets([rightPath], rightContext), rightPath, op, collectionAnchors([rightPath], rightContext));
       }
       return node;
     }
@@ -419,18 +423,17 @@ export const createQueryPlan = (models, entityName, source = {}, {
     if (textQueryOperator(op)) validateTextFilterValue(op, value, field.scalar, path);
     if (op === 'CONTAINS_ALL') validateContainsAllValue(value);
     if (op === 'IIN') validateTextListFilterValue(op, value, field.scalar, path);
-    const node = { kind: 'predicate', path: Array.isArray(path) ? path : path.split('.'), operator: op, value: value === undefined ? null : value };
+    const node = { kind: 'predicate', path: Array.isArray(path) ? path : path.split('.'), operator: op, value };
     if (hasMarker(construct)) {
       if (!inFrame) detached(`${op} on ${node.path.join('.')} carries a client scope marker, but is not an emptiness condition`);
-      const targets = Object.fromEntries(crossingKeys(node.path, frameContext).map((key) => [key, modelSteps(frameContext, key).at(-1).target]));
-      node.joins = liftScopes(construct.__scope, targets, node.path, op);
+      node.joins = liftScopes(construct.__scope, scopeTargets([node.path], frameContext), node.path, op);
     }
     return node;
   };
   const hasComparisonNode = (node) => Boolean(node && (node.operand || hasComparisonNode(node.where)
     || node.terms?.some(hasComparisonNode)));
   const validateGroup = (value, keys = ['conditions', 'AND', 'OR']) => {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) fail('Expected a filter group object');
+    if (!isObject(value)) fail('Expected a filter group object');
     for (const key of keys) if (value[key] != null && !Array.isArray(value[key])) fail(`${key} requires an array`);
   };
   const group = (value, depth = -1, frameContext = rootContext, inFrame = false, ancestors = []) => {
@@ -455,13 +458,11 @@ export const createQueryPlan = (models, entityName, source = {}, {
       const node = { kind: 'quantified', quantifier, path, where: group(item, level, targetContext, true, [...ancestors, frameContext]), scope: null };
       if (anchor?.length) node.anchor = anchor;
       if (hasMarker(item)) {
-        const fullPath = [...(anchor ?? []), ...path];
-        const key = fullPath.join('.');
-        const crossings = anchor?.length && !hasComparisonNode(node.where) ? [] : crossingKeys(fullPath, frameContext);
+        const key = fullContextPath.join('.');
+        const crossings = anchor?.length && !hasComparisonNode(node.where) ? [] : crossingKeys(fullContextPath, frameContext);
         const targets = Object.fromEntries(crossings.map((prefix) => [prefix, modelSteps(frameContext, prefix).at(-1).target]));
         if (target) targets[key] = target;
-        const anchors = anchor?.length ? modelSteps(frameContext, anchor).flatMap((field, index) => field.kind === 'collection' ? [anchor.slice(0, index + 1).join('.')] : []) : [];
-        const scopes = liftScopes(item.__scope, targets, fullPath, quantifier, anchors);
+        const scopes = liftScopes(item.__scope, targets, fullContextPath, quantifier, anchor?.length ? collectionAnchors([anchor], frameContext) : []);
         node.scope = target ? scopes[key] : null;
         if (anchor?.length) {
           for (const prefix of J) if (key.startsWith(`${prefix}.`)) {
@@ -488,7 +489,7 @@ export const createQueryPlan = (models, entityName, source = {}, {
   for (const [name, value] of Object.entries(input)) {
     if (controls.has(name) || value == null) continue;
     const field = resolveModelPath(models, entityName, name).at(-1);
-    if (typeof value !== 'object' || Array.isArray(value)) fail('Expected a filter object');
+    if (!isObject(value)) fail('Expected a filter object');
     const object = field.kind !== 'scalar' && !field.inferred;
     // Only trusted code writes these forms, since QLTypeFilterExpression has no operator. Other
     // operators beside terms are left out, as before.
@@ -499,7 +500,7 @@ export const createQueryPlan = (models, entityName, source = {}, {
     if (object && (!Array.isArray(value.terms) || !value.terms.length)) fail('Object filters require non-empty terms', 'MISSING_FILTER_PATH');
     if (!object) terms.push(predicate(name, value.operator, value.value, hasValuePath(value) || value.__operand ? value : null));
     else for (const term of value.terms) {
-      if (!term || typeof term !== 'object' || Array.isArray(term)) fail('Expected a relationship filter term');
+      if (!isObject(term)) fail('Expected a relationship filter term');
       if (isEmptinessOperator(term.operator) && isPathless(term.path)) {
         terms.push(predicate(name, term.operator, term.value, term));
         continue;

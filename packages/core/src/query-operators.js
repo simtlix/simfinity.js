@@ -53,6 +53,7 @@ export const textQueryOperator = (operator) => (
 );
 
 const invalidValue = (message) => { throw new SimfinityError(message, 'INVALID_FILTER_VALUE', 400); };
+const onPath = (path) => (path == null ? '' : ` on ${Array.isArray(path) ? path.join('.') : path}`);
 
 /**
  * Validates the value of a text operator condition before any backend compiles it, so both backends
@@ -64,7 +65,7 @@ const invalidValue = (message) => { throw new SimfinityError(message, 'INVALID_F
  * not passed through the field's scalar, since a validated scalar filters by its base scalar.
  */
 export const validateTextFilterValue = (operator, value, scalar, path) => {
-  const where = path == null ? '' : ` on ${Array.isArray(path) ? path.join('.') : path}`;
+  const where = onPath(path);
   if (scalar !== 'String') invalidValue(`${operator} requires a String field${where}`);
   if (typeof value !== 'string') invalidValue(`${operator} requires a non-null string value${where}`);
   if (value.includes('\u0000')) invalidValue(`${operator} values cannot contain U+0000${where}`);
@@ -103,7 +104,7 @@ export const validateContainsAllValue = (value) => {
  * unchanged: it is neither folded nor deduplicated.
  */
 export const validateTextListFilterValue = (operator, value, scalar, path) => {
-  const where = path == null ? '' : ` on ${Array.isArray(path) ? path.join('.') : path}`;
+  const where = onPath(path);
   if (scalar !== 'String') invalidValue(`${operator} requires a String field${where}`);
   if (!Array.isArray(value)) invalidValue(`${operator} requires an array value${where}`);
   // Array.from reads a hole of a sparse array as undefined; `some` would skip it.

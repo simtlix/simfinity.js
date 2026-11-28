@@ -516,6 +516,9 @@ export const createMongoAdapter = (options) => {
           const query = mapQueryIdCastErrors(withSession(Model.findOneAndUpdate(
             { _id: id, ...versionFilter(Model, expected) }, versionedUpdate(update, expected), { new: true },
           ), session), mapIdCastError);
+          const versionMiss = () => readVersionMiss(
+            Model, query.getFilter()._id, session, expected, true, versionTypeName(Model, getRegistrations()),
+          );
           if (expected >= MAX_RECORD_VERSION) {
             try {
               query.cast(Model);
@@ -523,10 +526,10 @@ export const createMongoAdapter = (options) => {
               // The skipped query has no exec/error flag; this cast only processes its filter.
               throw error?.name === 'CastError' && error.path === '_id' ? invalidId() : error;
             }
-            return readVersionMiss(Model, query.getFilter()._id, session, expected, true, versionTypeName(Model, getRegistrations()));
+            return versionMiss();
           }
           const updated = await query;
-          return updated ?? readVersionMiss(Model, query.getFilter()._id, session, expected, true, versionTypeName(Model, getRegistrations()));
+          return updated ?? versionMiss();
         });
       }
       return mapQueryIdCastErrors(withSession(
