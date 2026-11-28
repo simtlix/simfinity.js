@@ -10,7 +10,9 @@ import {
 } from './query-operators.js';
 import { collectQueryOperators, validateQueryGroupKeys } from './query-plan.js';
 import { getQueryMaxFrameNesting } from './query-limits.js';
-import { enterQueryFrame, parentScopePrefix, resolveComparisonContext, resolveContainerContext, resolveQueryContext } from './query-context.js';
+import {
+  enterQueryFrame, parentScopePrefix, queryEntryContext, resolveComparisonContext, resolveContainerContext, resolveQueryContext,
+} from './query-context.js';
 
 export { GROUP_KEYS };
 export const IMPLICIT_KEY = '__implicit';
@@ -23,11 +25,14 @@ const plain = (value) => object(value) && [Object.prototype, null].includes(Obje
 const list = (value) => (Array.isArray(value) ? value : []);
 const pathless = (value) => value == null || value === '';
 const relation = (step) => ['reference', 'collection'].includes(step.kind);
-const controls = (operation) => new Set(['AND', 'OR', 'sort', 'pagination', ...(operation === 'aggregate' ? ['aggregation'] : [])]);
+const listControls = new Set(['AND', 'OR', 'sort', 'pagination']);
+const aggregateControls = new Set([...listControls, 'aggregation']);
+const controls = (operation) => (operation === 'aggregate' ? aggregateControls : listControls);
 const hasMarker = (value) => object(value) && Object.hasOwn(value, '__scope');
 const nonemptyPath = (path) => typeof path === 'string' && path.length > 0;
 const partsOf = (path) => (Array.isArray(path) ? path : typeof path === 'string' ? path.split('.') : []);
 const resolve = (path, ctx, onStep, virtualLabel, ordinaryCondition = false) => resolveQueryContext(path, ctx, { onStep, virtualLabel, ordinaryCondition });
+const stepKey = (steps, index) => steps.slice(0, index + 1).map(({ name }) => name).join('.');
 
 const comparisonDescriptor = (resolved, context) => {
   const last = resolved.steps.at(-1);
@@ -35,7 +40,7 @@ const comparisonDescriptor = (resolved, context) => {
   return { ...last, list: last.kind === 'scalarList', identity: ['id', '_id'].includes(last.name)
     && (previous ? relation(previous) : !context.parent), version: last.version || ['Version', 'RecordVersion'].includes(last.scalar) };
 };
-const operandContext = (entry, ctx, up) => inFrames({ frames: entry.frames.slice(0, entry.frames.length - up) }, ctx);
+const operandContext = (entry, ctx, up) => queryEntryContext({ frames: entry.frames.slice(0, entry.frames.length - up) }, ctx);
 const validateInternalOperand = (entry, current) => {
   const operand = entry.operand;
   if (operand === undefined) return;
@@ -50,14 +55,6 @@ const validateInternalOperand = (entry, current) => {
   }
   if (structural) resolveContainerContext(operand.container, current);
 };
-const inFrames = (entry, ctx) => {
-  let current = ctx;
-  for (const frame of entry.frames) {
-    const anchor = frame.construct.__implicit === true ? list(frame.construct.__anchor) : [];
-    current = enterQueryFrame(current, [...anchor, ...partsOf(frame.path)]);
-  }
-  return current;
-};
 const describe = (resolved, path, ctx, operator, value) => {
   const options = { path, operator, value, referenceEmptiness: ctx.referenceEmptiness === true };
   return ctx.gqltype ? describeEmptiness(ctx.gqltype, path, options) : describeModelEmptiness(resolved.raw, options);
@@ -69,7 +66,7 @@ const valueLeaf = (step, ctx) => ['scalar', 'scalarList'].includes(step.kind) ||
 
 /** Internal: the single references crossed, excluding a reference end and inferred scalar IDs. */
 export const crossingKeys = (parts, ctx) => resolve(parts, ctx).steps.flatMap((step, index, steps) => (
-  step.kind === 'reference' && !step.inferred && index < steps.length - 1 ? [steps.slice(0, index + 1).map(({ name }) => name).join('.')] : []
+  step.kind === 'reference' && !step.inferred && index < steps.length - 1 ? [stepKey(steps, index)] : []
 ));
 
 /** Internal: lenient aggregate join prefixes; an invalid complete path contributes no prefixes. */
@@ -79,7 +76,7 @@ export const aggregateJoinPrefixes = (aggregation, ctx) => {
     try {
       const { steps } = resolve(path, ctx);
       steps.forEach((step, index) => {
-        if (step.kind === 'collection') prefixes.add(steps.slice(0, index + 1).map(({ name }) => name).join('.'));
+        if (step.kind === 'collection') prefixes.add(stepKey(steps, index));
       });
     } catch (error) {
       if (!(error instanceof SimfinityError)) throw error;
@@ -106,14 +103,14 @@ const comparisonInGroup = (group, seen = new Set()) => {
   return list(group.conditions).some((condition) => hasValuePath(condition) || condition.__operand !== undefined)
     || ['AND', 'OR', ...QUANTIFIED_LISTS].some((key) => list(group[key]).some((child) => comparisonInGroup(child, seen)));
 };
-const comparisonKeys = (resolved) => resolved.steps.flatMap((step, index, steps) => relation(step) ? [steps.slice(0, index + 1).map(({ name }) => name).join('.')] : []);
+const comparisonKeys = (resolved) => resolved.steps.flatMap((step, index, steps) => relation(step) ? [stepKey(steps, index)] : []);
 const markerKeys = (resolved, J = new Set()) => {
   const cut = cutAt(resolved, J);
   const anchored = resolved.steps.some((step, index, steps) => step.kind === 'collection'
-    && J.has(steps.slice(0, index + 1).map(({ name }) => name).join('.')));
+    && J.has(stepKey(steps, index)));
   return resolved.steps.flatMap((step, index, steps) => {
     if (!relation(step) || (anchored && step.kind === 'reference' && (cut === null || index < cut.index))) return [];
-    return [steps.slice(0, index + 1).map(({ name }) => name).join('.')];
+    return [stepKey(steps, index)];
   });
 };
 const prefixScopes = (scopes, prefix, keys) => Object.fromEntries(Object.entries(scopes ?? {}).filter(([key]) => (
@@ -438,7 +435,7 @@ export const validateQuantifiedGroups = (args, ctx) => {
     if (ignoredValueTerm(entry, ctx)) continue;
     if (entry.hasValuePath) validateComparisonOperand(entry.construct);
     const comparison = entry.hasValuePath || entry.operand !== undefined;
-    const current = inFrames(entry, ctx);
+    const current = queryEntryContext(entry, ctx);
     validateInternalOperand(entry, current);
     let rightResolved;
     let rightCurrent;
@@ -483,10 +480,9 @@ export const validateQuantifiedGroups = (args, ctx) => {
       if (anchored) {
         const prefixes = ctx.J ?? new Set();
         const crossed = steps.slice(0, anchor.length);
-        const prefix = (index) => crossed.slice(0, index + 1).map(({ name }) => name).join('.');
         if (ctx.operation !== 'aggregate' || entry.frames.length
           || !crossed.some((step) => step.kind === 'collection')
-          || crossed.some((step, index) => step.kind === 'collection' && !prefixes.has(prefix(index)))
+          || crossed.some((step, index) => step.kind === 'collection' && !prefixes.has(stepKey(crossed, index)))
           || partsOf(entry.construct.path).length !== 1
           || (last.kind !== 'collection' && !(ctx.elementFrames === true && last.kind === 'embeddedList' && comparisonInGroup(entry.construct)))) {
           fail('An implicit quantified anchor must name the aggregate\'s join prefixes', 'INVALID_FILTER_PATH');
@@ -508,18 +504,18 @@ export const validateQuantifiedGroups = (args, ctx) => {
         }
         if (!isQueryOperator(entry.operator)) fail(`Unknown filter operator: ${entry.operator}`, 'INVALID_FILTER_OPERATOR');
         if (ctx.operators && !ctx.operators.has(entry.operator)) fail(`The ${entry.operator} filter operator is not supported by this query compiler`, 'UNSUPPORTED_QUERY');
-        const collections = new Set(steps.flatMap((step, index) => (step.kind === 'collection' || (ctx.elementFrames === true && step.kind === 'embeddedList')) ? [steps.slice(0, index + 1).map(({ name }) => name).join('.')] : []));
+        const collections = new Set(steps.flatMap((step, index) => (step.kind === 'collection' || (ctx.elementFrames === true && step.kind === 'embeddedList')) ? [stepKey(steps, index)] : []));
         if (entry.operand && !entry.operand.container) {
           const chain = entry.frames.slice(entry.frames.length - entry.operand.up)
             .flatMap((frame) => [...list(frame.construct.__anchor), ...partsOf(frame.path)]);
           const bound = resolve([...chain, ...path], rightCurrent).steps;
           for (const [index, step] of bound.entries()) if (step.kind === 'collection') {
-            const key = bound.slice(0, index + 1).map(({ name }) => name).join('.');
+            const key = stepKey(bound, index);
             if (ctx.J?.has(key) && entry.operand.up === entry.frames.length) collections.add(key);
           }
         }
         if (rightResolved.steps.some((step, index, right) => (step.kind === 'collection' || (ctx.elementFrames === true && step.kind === 'embeddedList'))
-          && !collections.has(right.slice(0, index + 1).map(({ name }) => name).join('.')))) {
+          && !collections.has(stepKey(right, index)))) {
           fail('The right operand introduces an unbound collection; use an explicit group', 'INVALID_FILTER_PATH');
         }
         validateComparisonTypes(comparisonDescriptor(resolved, current), comparisonDescriptor(rightResolved, rightCurrent), entry.operator, path.join('.'), rightPath.join('.'));
@@ -527,7 +523,7 @@ export const validateQuantifiedGroups = (args, ctx) => {
           if (ctx.elementFrames !== true && ([...steps, ...rightResolved.steps].some((step) => step.kind === 'embeddedList') || publicOperand?.container || entry.operand?.container)) fail('Field comparisons through embedded lists require element frames', 'UNSUPPORTED_QUERY');
           if (ctx.valuePath !== true || ctx.referenceEmptiness !== true) fail('Field comparisons require valuePath and referenceEmptiness support from this query compiler', 'UNSUPPORTED_QUERY');
           const J = entry.frames.length ? new Set() : ctx.J ?? new Set();
-          if (ctx.quantifiers !== true && steps.some((step, index) => step.kind === 'collection' && !J.has(steps.slice(0, index + 1).map(({ name }) => name).join('.')))) {
+          if (ctx.quantifiers !== true && steps.some((step, index) => step.kind === 'collection' && !J.has(stepKey(steps, index)))) {
             fail('Collection field comparisons require quantifiers', 'UNSUPPORTED_QUERY');
           }
         });
@@ -557,7 +553,7 @@ export const validateQuantifiedGroups = (args, ctx) => {
     });
     const J = entry.frames.length ? new Set() : ctx.J ?? new Set();
     const extra = entry.form === 'quantified' ? 1 : shape ? (emptinessScopePaths(shape, path).frames.length ? 1 : 0) : ctx.quantifiers === true ? steps.filter((step, index) => (step.kind === 'collection' || (ctx.elementFrames === true && comparison && step.kind === 'embeddedList'))
-      && !J.has(steps.slice(0, index + 1).map(({ name }) => name).join('.'))).length : 0;
+      && !J.has(stepKey(steps, index))).length : 0;
     gates.push(() => {
       if (entry.frames.length + extra > getQueryMaxFrameNesting()) fail('Frame nesting too deep (maxFrameNesting)', 'FILTER_DEPTH_EXCEEDED');
     });
@@ -588,7 +584,7 @@ export const validateQuantifiedGroups = (args, ctx) => {
       } else if (!keys.length || !plain(scopes) || keys.some((key) => !Object.hasOwn(scopes, key) || scopes[key] === undefined)) detached('Client scope marker is not filled for every crossing and frame');
       if (implicit && anchor.length) {
         for (const [index, step] of steps.slice(0, anchor.length).entries()) {
-          const key = steps.slice(0, index + 1).map(({ name }) => name).join('.');
+          const key = stepKey(steps, index);
           if ((step.kind === 'collection' && scopes[key] !== null)
             || (step.kind === 'reference' && !comparisonAnchor && Object.hasOwn(scopes, key))) detached('Aggregate anchors require null J scopes and legacy reference joins');
         }
@@ -614,7 +610,7 @@ export const frameUnits = (args, ctx) => {
   const joinUnit = (frame, path, scoped) => `join:${frame}:${path}${scoped ? ':scoped' : ''}`;
   for (const entry of collectQueryOperators(rewritten, ctx.operation)) {
     if (ignoredValueTerm(entry, ctx)) continue;
-    const current = inFrames(entry, ctx);
+    const current = queryEntryContext(entry, ctx);
     const frame = frameKey(entry);
     if (entry.form === 'quantified') {
       units.add(`frame:${frame}/${id(entry.construct)}:${entry.quantifier}:${entry.path}`);
@@ -623,7 +619,7 @@ export const frameUnits = (args, ctx) => {
       const { steps } = resolve(path, current);
       for (const [index, step] of steps.entries()) {
         if ((index >= anchor.length || comparisonInGroup(entry.construct)) && index < steps.length - 1 && step.kind === 'reference') {
-          units.add(joinUnit(frame, steps.slice(0, index + 1).map(({ name }) => name).join('.'), hasMarker(entry.construct)));
+          units.add(joinUnit(frame, stepKey(steps, index), hasMarker(entry.construct)));
         }
       }
     } else if (isEmptinessOperator(entry.operator)) {

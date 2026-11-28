@@ -17,13 +17,15 @@ export const compileRecord = (database, operation) => {
   }
   if (kind === 'update') {
     const entries = Object.entries(data);
+    const assignment = ([key], index) => `${q(key)} = $${index + 2}::${storage.columns.find((column) => column.name === key).type}`;
+    const values = entries.map(([, value]) => value);
     if (operation.version) {
       const column = q(operation.version.column);
-      const assignments = entries.map(([key], index) => `${q(key)} = $${index + 2}::${storage.columns.find((column) => column.name === key).type}`);
+      const assignments = entries.map(assignment);
       assignments.push(`${column} = ${column} + 1`);
-      return { text: `UPDATE ${target} SET ${assignments.join(', ')} WHERE id = $1::uuid AND ${column} = $${entries.length + 2}::bigint RETURNING *`, values: [id, ...entries.map(([, value]) => value), operation.version.expected] };
+      return { text: `UPDATE ${target} SET ${assignments.join(', ')} WHERE id = $1::uuid AND ${column} = $${entries.length + 2}::bigint RETURNING *`, values: [id, ...values, operation.version.expected] };
     }
-    return { text: `UPDATE ${target} SET ${entries.map(([key], index) => `${q(key)} = $${index + 2}::${storage.columns.find((column) => column.name === key).type}`).join(', ')} WHERE id = $1::uuid RETURNING *`, values: [id, ...entries.map(([, value]) => value)] };
+    return { text: `UPDATE ${target} SET ${entries.map(assignment).join(', ')} WHERE id = $1::uuid RETURNING *`, values: [id, ...values] };
   }
   throw new SimfinityError(`Unknown record operation ${kind}`, 'INVALID_RECORD_OPERATION', 400);
 };

@@ -18,6 +18,15 @@ const findRootScalar = (scalarType) => {
   return root;
 };
 
+// Float takes integer literals too, as GraphQLFloat does, so an integral default printed as `5` stays valid.
+const kindMap = {
+  String: [Kind.STRING],
+  Int: [Kind.INT],
+  Float: [Kind.FLOAT, Kind.INT],
+  Boolean: [Kind.BOOLEAN],
+  ID: [Kind.STRING],
+};
+
 export function createValidatedScalar(name, description, baseScalarType, validate) {
   if (!baseScalarType) {
     throw new Error('baseScalarType is required');
@@ -33,15 +42,6 @@ export function createValidatedScalar(name, description, baseScalarType, validat
   if (!isValidStandardType && !baseScalarType.name) {
     throw new Error('baseScalarType must be a standard GraphQL scalar type or a custom scalar with a valid name');
   }
-
-  // Float takes integer literals too, as GraphQLFloat does, so an integral default printed as `5` stays valid.
-  const kindMap = {
-    String: [Kind.STRING],
-    Int: [Kind.INT],
-    Float: [Kind.FLOAT, Kind.INT],
-    Boolean: [Kind.BOOLEAN],
-    ID: [Kind.STRING],
-  };
 
   // Custom root scalars define their own literal kinds, so their parseLiteral decides.
   const rootScalarType = findRootScalar(baseScalarType);
