@@ -11,6 +11,10 @@ import library from '../../package.json';
 
 This documentation covers Simfinity.js **{{ library.version }}**, for **MongoDB and PostgreSQL**. All seven packages, including the JavaScript client, are versioned together (see the [client guide](../guide/client)).
 
+## Upgrade to 3.19.2
+
+Version 3.19.2 is an internal maintenance release. The source of `@simtlix/simfinity-core`, `@simtlix/simfinity-postgres` and `@simtlix/simfinity-js` was simplified: duplicated logic moved into helpers and unreachable branches were removed. Public exports, types, error messages, generated PostgreSQL statements and DDL, and MongoDB filters and pipelines are the same as in 3.19.1; the other four packages only change their version. Upgrading from 3.19.1 needs no steps.
+
 ## Upgrade to 3.19.1
 
 Version 3.19.1 changes documentation and package metadata only. The npm READMEs of the seven packages are now short landing pages that link to this site, and each package's `homepage` points here. Contract detail that only those READMEs stated moved to the guides and the [API reference](../reference/api#custom-database-adapters). No runtime code, types or exports change, so upgrading from 3.19.0 needs no steps.
