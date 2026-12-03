@@ -116,13 +116,14 @@ describe('ObjectId Index Creation', () => {
     simfinity.connect(null, TestType, 'testTypeWithNestedEmbedded', 'testTypesWithNestedEmbedded');
     simfinity.createSchema();
 
-    // Should create indexes for all ObjectId fields at all levels
-    expect(indexSpy).toHaveBeenCalledWith({ embeddedId: 1 }); // EmbeddedType
-    expect(indexSpy).toHaveBeenCalledWith({ 'deep.deepId': 1 }); // DeepEmbeddedType
+    // Should create indexes for all ObjectId fields at all levels of the entity
     expect(indexSpy).toHaveBeenCalledWith({ id: 1 }); // TestType
     expect(indexSpy).toHaveBeenCalledWith({ 'embedded.embeddedId': 1 }); // embedded field in TestType
     expect(indexSpy).toHaveBeenCalledWith({ 'embedded.deep.deepId': 1 }); // nested embedded field in TestType
-    expect(indexSpy).toHaveBeenCalledTimes(5);
+    // EmbeddedType's relations are all embedded, so it gets no model of its own and no indexes (#201)
+    expect(indexSpy).not.toHaveBeenCalledWith({ embeddedId: 1 });
+    expect(indexSpy).not.toHaveBeenCalledWith({ 'deep.deepId': 1 });
+    expect(indexSpy).toHaveBeenCalledTimes(3);
   });
 
   test('should create index for array of embedded objects with ObjectId', () => {

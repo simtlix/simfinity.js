@@ -4903,9 +4903,13 @@ const connect = (model, gqltype, simpleEntityEndpointName,
 const addNoEndpointType = (gqltype) => {
   assertNotBoundElsewhere(gqltype);
   const fields = gqltype.getFields();
+  // Embedded values are stored inside the documents of the types that embed them and are read and
+  // written through those types' models, so a type whose relations are all embedded gets no model
+  // of its own (#201). A target of a non-embedded relation still gets one when the schema is created.
   let needsModel = false;
   for (const fieldEntry of Object.values(fields)) {
-    if (fieldEntry.extensions?.relation
+    const relation = fieldEntry.extensions?.relation;
+    if (relation && !relation.embedded
       && (fieldEntry.type instanceof GraphQLObjectType
         || getListShape(fieldEntry.type)
         || (fieldEntry.type instanceof GraphQLNonNull && fieldEntry.type.ofType instanceof GraphQLObjectType))) {
