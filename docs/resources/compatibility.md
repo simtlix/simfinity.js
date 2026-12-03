@@ -11,6 +11,12 @@ import library from '../../package.json';
 
 This documentation covers Simfinity.js **{{ library.version }}**, for **MongoDB and PostgreSQL**. All seven packages, including the JavaScript client, are versioned together (see the [client guide](../guide/client)).
 
+## Upgrade to 3.19.3
+
+Version 3.19.3 fixes [#201](https://github.com/simtlix/simfinity.js/issues/201). A type registered with `addNoEndpointType()` whose relation fields are all embedded no longer gets a generated model. On MongoDB, nothing is compiled on the global `mongoose` instance for it and no collection or index is created, so an application whose models live on their own connection gets no model on the default connection, and two runtimes in one process can register the same embedded container type. Its documents are still read and written through the models of the types that embed it, and the MongoDB adapter still validates its storage: an embedded cycle or an unstorable field fails as before.
+
+`getModel()` for such a type now returns `null` on MongoDB and PostgreSQL. Code that read its model, through `getModel()` or `mongoose.models`, should use the model of the type that embeds it. Applications that assigned their own model to the type's registration to avoid the global model can remove that code. No other public behaviour, type or export changes.
+
 ## Upgrade to 3.19.2
 
 Version 3.19.2 is an internal maintenance release. The source of `@simtlix/simfinity-core`, `@simtlix/simfinity-postgres` and `@simtlix/simfinity-js` was simplified: duplicated logic moved into helpers and unreachable branches were removed. Public exports, types, error messages, generated PostgreSQL statements and DDL, and MongoDB filters and pipelines are the same as in 3.19.1; the other four packages only change their version. Upgrading from 3.19.1 needs no steps.
