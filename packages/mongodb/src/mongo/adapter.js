@@ -4,7 +4,7 @@ import { MAX_RECORD_VERSION, isProtectedType, isVersionField, readStoredVersion,
 import { getListShape, normalizeConnectionField } from '@simtlix/simfinity-core/internal/relation-storage';
 import { createTransactionCallbacks } from '@simtlix/simfinity-core/internal/transaction-callbacks';
 
-import { createMongoModel } from './models.js';
+import { assertEmbeddableType, createMongoModel } from './models.js';
 import { MONGO_QUERY_OPERATORS, createMongoQueries } from './queries.js';
 import { withMongoTransaction } from './transactions.js';
 import { createMongoIntegrity, readVersionMiss, versionFilter, versionTypeName, versionedUpdate } from './integrity.js';
@@ -387,6 +387,14 @@ export const createMongoAdapter = (options) => {
     prepare(registrations, preparationOptions) {
       for (const registration of registrations) assertVersionModel(registration);
       integrity.prepare(registrations, preparationOptions);
+      // A no-endpoint type whose relations are all embedded gets no model (#201). Its storage is
+      // checked as generating its model checked it, so an embedded cycle still fails here.
+      for (const registration of registrations) {
+        if (registration.endpoint || registration.model || registration.needsModel) continue;
+        if (Object.values(registration.gqltype.getFields()).some((field) => field.extensions?.relation?.embedded)) {
+          assertEmbeddableType(registration.gqltype);
+        }
+      }
       for (const registration of registrations) {
         for (const field of Object.values(registration.gqltype.getFields())) {
           const relation = field.extensions?.relation;

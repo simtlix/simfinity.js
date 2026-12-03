@@ -131,7 +131,7 @@ This creates `serie`, `series`, `series_aggregate`, `addserie`, `updateserie`, a
 simfinity.addNoEndpointType(gqltype);
 ```
 
-Registers a supporting object type without root CRUD endpoints. Use it for embedded or supporting types needed by connected types. It validates the type like `connect()`. Model creation is conditional on the persistent graph: a scalar-only value type embedded in an owner stays inline, while a supporting type referenced by a connected type receives backend storage without gaining root operations. A referenced supporting type is an entity, so its `id` resolves to its stored identity; a type used only as an embedded value returns its declared `id` member.
+Registers a supporting object type without root CRUD endpoints. Use it for embedded or supporting types needed by connected types. It validates the type like `connect()`. Model creation is conditional on the persistent graph: a value type embedded in an owner stays inline, including one whose own fields are embedded objects or lists, while a supporting type referenced by a connected type receives backend storage without gaining root operations. On MongoDB, a supporting type whose relations are all embedded gets no Mongoose model, so it compiles nothing on the global `mongoose` instance and creates no collection or index; its documents are read and written through the models of the types that embed it. A referenced supporting type is an entity, so its `id` resolves to its stored identity; a type used only as an embedded value returns its declared `id` member.
 
 ## createSchema
 

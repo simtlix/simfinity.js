@@ -224,6 +224,13 @@ const createSchemaWithIndexes = (schemaDefinition) => {
   return schema;
 };
 
+// Builds the Mongoose schema of a type stored inside other documents, without compiling a model,
+// declaring indexes or using a connection, so an embedded cycle or an unstorable field fails as it
+// does when the type's model is generated (#201).
+export const assertEmbeddableType = (gqlType) => {
+  new mongoose.Schema(generateSchemaDefinition(gqlType));
+};
+
 export const createMongoModel = (gqlType, onModelCreated, { createCollection = true } = {}) => {
   const schemaDefinition = generateSchemaDefinition(gqlType);
   const schema = createSchemaWithIndexes(schemaDefinition);
