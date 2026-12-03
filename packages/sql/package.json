@@ -1,6 +1,6 @@
 {
   "name": "@simtlix/simfinity-sql",
-  "version": "3.19.2",
+  "version": "3.19.3",
   "description": "Driver-free relational runtime and database plugin contract for Simfinity",
   "type": "module",
   "main": "./src/index.js",
@@ -31,7 +31,7 @@
     "directory": "packages/sql"
   },
   "dependencies": {
-    "@simtlix/simfinity-core": "3.19.2"
+    "@simtlix/simfinity-core": "3.19.3"
   },
   "peerDependencies": {
     "graphql": "^16.11.0"
