@@ -41,6 +41,22 @@ export const virtualFieldOptions = (field) => {
 
 export const isVirtualField = (field) => virtualFieldOptions(field) !== null;
 
+// A type registered with addNoEndpointType() is an embedded value, stored inside the types that embed it:
+// it may reference entities, but no non-embedded relation (single or collection) may target it, and a
+// type registered with connect() is never embedded (#207). Returns the INVALID_MODEL (400) error for the
+// relation field named `field` (as `Type.field`) whose registered target is `target`, or null.
+export const embeddedValueRelationError = (field, target, embedded, targetIsEntity) => {
+  if (embedded && targetIsEntity) {
+    return new SimfinityError(`${field} embeds ${target}, which is registered with connect(); `
+      + `embed a type registered with addNoEndpointType(), or make ${field} a reference`, 'INVALID_MODEL', 400);
+  }
+  if (!embedded && !targetIsEntity) {
+    return new SimfinityError(`${field} references ${target}, which is registered with addNoEndpointType(); `
+      + `register ${target} with connect(), or embed it`, 'INVALID_MODEL', 400);
+  }
+  return null;
+};
+
 // A relation's connectionField is a field of the record that stores the link: the reference's own
 // type, or a collection's item type. It is a field name, never a path into an embedded value, which
 // would put the link inside another value: MongoDB would store it in that value's member and read it

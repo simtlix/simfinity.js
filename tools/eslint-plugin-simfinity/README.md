@@ -11,16 +11,23 @@
 **[Releases](https://github.com/simtlix/simfinity.js/releases)**
 
 Optional editor/CI checks for **Simfinity 3.8.0**, shared by MongoDB and PostgreSQL.
-Version 0.5.0 provides fourteen error rules and one opt-in modeling advice rule.
+Version 0.6.0 provides fourteen error rules and one opt-in modeling advice rule.
 It does not execute application
 code or load Simfinity, GraphQL, database drivers or the MCP SDK.
 
-The plugin has its own version (`0.5.0`) and is outside Simfinity's six runtime
+The plugin has its own version (`0.6.0`) and is outside Simfinity's six runtime
 workspaces and their release workflow. Install it from npm in your application:
 
 ```sh
-npm install --save-dev 'eslint@^9.30.1' '@simtlix/eslint-plugin-simfinity@0.5.0'
+npm install --save-dev 'eslint@^9.30.1' '@simtlix/eslint-plugin-simfinity@0.6.0'
 ```
+
+Version 0.6.0 extends `valid-model-schema` with the embedded-value rule that Simfinity
+3.19.4 enforces in `createSchema()` (issue #207): a reference or referenced collection
+whose target is registered with `addNoEndpointType()`, and an embedded field whose type
+is registered with `connect()`, are errors in `recommended-3.8`. Earlier runtimes accepted
+both, so upgrading can report new errors; register a referenced type with `connect()`
+and leave it out of the `createSchema()` allowlists to keep it without root fields.
 
 Version 0.5.0 completes the bounded modeling catalogue in issue #116. It adds
 `valid-model-fields`, `valid-model-storage` and `valid-model-schema`, extends
@@ -89,7 +96,7 @@ export default [
 | `valid-connection-field` | A locally registered relation has a dotted/non-string link, or a proven required object collection lacks a child link (including readOnly/resolver collections in storage metadata mode) | Use a field name linking the child to its parent; declare embedded references on their owning type |
 | `valid-model-fields` | Unsupported stored/input field shapes, scalar bases, enum encodings or SQL machine state | Use a supported explicit model shape |
 | `valid-model-storage` | Conflicting inverse links/storage names, cycles, indexes or engine storage restrictions | Choose a compatible relation and physical mapping |
-| `valid-model-schema` | Proven absent registrations, reachable required empty inputs or foreign runtime-bound fields | Register dependencies or create the intended runtime-owned types |
+| `valid-model-schema` | Proven absent registrations, reachable required empty inputs, foreign runtime-bound fields, references to `addNoEndpointType()` types or embedded `connect()` types | Register dependencies, create the intended runtime-owned types, `connect()` referenced types and embed only `addNoEndpointType()` types |
 | `modeling-advice` (opt-in) | Ignored metadata, accepted omissions and potentially surprising mappings | Confirm the application's intended behavior |
 
 See the [rule examples and application guidance](https://simtlix.github.io/simfinity.js/guide/linting).

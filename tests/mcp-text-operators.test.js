@@ -51,7 +51,7 @@ const createTools = (queryFeatures) => {
       owner: { type: Owner, extensions: { relation: { embedded: false, connectionField: 'owner' } } },
     },
   });
-  runtime.addNoEndpointType(Owner);
+  runtime.connect(null, Owner, 'mcpTextOwner', 'mcpTextOwners');
   runtime.connect(null, Shop, 'mcpTextShop', LIST);
   return { calls, ...generateMCPTools(runtime.createSchema(), { context: {} }) };
 };

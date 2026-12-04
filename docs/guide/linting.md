@@ -6,12 +6,20 @@
 with specific editor/CI diagnostics. It does not evaluate business authorization,
 scopes, state machines or transaction correctness.
 
-The plugin is an independently versioned development tool (`0.5.0`), outside the
+The plugin is an independently versioned development tool (`0.6.0`), outside the
 six runtime packages. Install it from npm in your application:
 
 ```sh
-npm install --save-dev 'eslint@^9.30.1' '@simtlix/eslint-plugin-simfinity@0.5.0'
+npm install --save-dev 'eslint@^9.30.1' '@simtlix/eslint-plugin-simfinity@0.6.0'
 ```
+
+Version 0.6.0 extends `valid-model-schema` with the embedded-value rule that Simfinity
+3.19.4 enforces in `createSchema()` ([#207](https://github.com/simtlix/simfinity.js/issues/207)): a reference or referenced collection
+whose target is registered with `addNoEndpointType()`, and an embedded field whose type
+is registered with `connect()`, are errors in `recommended-3.8`. Earlier runtimes accepted
+both, so upgrading can report new errors; register a referenced type with `connect()`
+and leave it out of the `createSchema()` allowlists to keep it without root fields
+(see [embedded values and entities](./relationships#embedded-values-and-entities)).
 
 Version 0.5.0 completes the bounded modeling catalogue in #116. It adds
 `valid-model-fields`, `valid-model-storage` and `valid-model-schema`, and extends
@@ -442,6 +450,25 @@ targets and generated collection resolvers need registration; readOnly embedded
 outputs and readOnly collections with own resolvers can remain unregistered.
 A dynamic/imported bootstrap cannot establish that a target is absent.
 
+Since 0.6.0 it also checks, at the same builds, the embedded-value rule of Simfinity
+3.19.4 ([#207](https://github.com/simtlix/simfinity.js/issues/207)): a type registered with
+`addNoEndpointType()` is an embedded value, which may reference entities but which no
+non-embedded relation, single or collection, may target; and a type registered with
+`connect()` is never embedded. Both are errors, matched by type name and object identity
+among the registrations before the build. A relation whose `embedded` flag or target is
+unknown, a target registered with another type object, and builds on a module facade,
+which other files can also register types on, are not diagnosed.
+
+```javascript
+const Address = new GraphQLObjectType({ name: 'Address', fields: { street: { type: GraphQLString } } });
+const Person = new GraphQLObjectType({ name: 'Person', fields: {
+  address: { type: Address, extensions: { relation: { connectionField: 'addressId' } } }, // error
+} });
+api.addNoEndpointType(Address); // use api.connect(null, Address, 'address', 'addresses')
+api.connect(null, Person, 'person', 'people');
+api.createSchema([Person], [Person]);
+```
+
 Empty generated inputs usually cause operation omission and are accepted. A
 required embedded value with an empty create projection is an error only when
 included generated mutation roots reach its inputs. Excluded roots, update IDs,
@@ -484,7 +511,7 @@ the default preset severity. Unknown syntax or context remains undiagnosed.
 | MOD-01 metadata placement | `modeling-advice` | Unrelated custom metadata is allowed |
 | MOD-02 missing relation | `valid-model-fields` in metadata mode; advice for input/Mongo omissions | Core object lists can still have inputs; virtual outputs are exempt |
 | MOD-03 missing/invalid link | `valid-connection-field`; partial-output advice | Private links and whitespace names are valid; readOnly + resolver is legal outside metadata mode |
-| MOD-04 target registration | `valid-model-schema`; singular-reference advice | Requires complete local history; lookup is by name |
+| MOD-04 target registration | `valid-model-schema`; singular-reference advice; since 0.6.0, references to `addNoEndpointType()` types and embedded `connect()` types | Requires complete local history; lookup is by name |
 | MOD-05 inverse conflict | `valid-model-storage` in metadata mode | Singular IDs infer references; absent links synthesize private fields |
 | MOD-06 collection inverse | `valid-model-storage` in metadata mode | Explicit join entities and Mongo-off patterns remain allowed |
 | MOD-07 stored-name collision | `valid-model-storage`; generated-Mongo overwrite advice | Collections occupy no parent storage slot |
@@ -503,7 +530,7 @@ the default preset severity. Unknown syntax or context remains undiagnosed.
 | MOD-20 bound types/copies | `valid-model-schema` | Same-runtime rebuilds, unbound types, early copies and resolver-cleared copies remain legal |
 | MOD-21 schema cloning | `no-schema-cloning` | Identity-preserving toConfig copies and unknown/external introspection remain legal |
 | MOD-22 machine fields | `valid-model-fields` for present SQL non-enum state; bare-flag advice | Missing state and enum-list state are accepted |
-| MOD-23 shared embedded ID | `modeling-advice` | Shared identity can be intentional; own ID resolvers and embedded-only types are exempt |
+| MOD-23 shared embedded ID | `modeling-advice` | Shared identity can be intentional; own ID resolvers and embedded-only types are exempt. Within one runtime, Simfinity 3.19.4 rejects it and `valid-model-schema` reports it |
 
 The rules do not execute application code or promise complete detection of
 arbitrary JavaScript. The published scope is the finite syntax and proof model

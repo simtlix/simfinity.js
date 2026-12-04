@@ -15,7 +15,7 @@ import validModelSchema from './rules/valid-model-schema.js';
 import modelingAdvice from './rules/modeling-advice.js';
 
 const plugin = {
-  meta: { name: '@simtlix/eslint-plugin-simfinity', version: '0.5.0', namespace: 'simfinity' },
+  meta: { name: '@simtlix/eslint-plugin-simfinity', version: '0.6.0', namespace: 'simfinity' },
   rules: {
     'no-schema-cloning': noSchemaCloning,
     'no-uncalled-auth-factory': noUncalledAuthFactory,

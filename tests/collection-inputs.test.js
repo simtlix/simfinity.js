@@ -134,14 +134,15 @@ describe.each(Object.keys(backends))('collection inputs on %s', (backend) => {
       fields: () => ({
         id: { type: GraphQLID },
         name: { type: GraphQLString },
-        // Makes the earlier registered, endpoint-less Comment reachable from the Folder mutations.
+        // Makes the earlier registered Comment, left out of the mutation allowlist, reachable from the
+        // Folder mutations.
         comments: { type: new GraphQLList(Comment), extensions: ref('folder') },
       }),
     });
     track(Comment, Category, Folder);
-    runtime.addNoEndpointType(Comment);
-    connectAll(runtime, [Category, Folder]);
-    const schema = runtime.createSchema();
+    // A referenced type is an entity (#207); the allowlist gives it no mutations of its own.
+    connectAll(runtime, [Comment, Category, Folder]);
+    const schema = runtime.createSchema(undefined, [Category, Folder]);
     expect(validateSchema(schema)).toEqual([]);
     expect(fieldType(schema, `${prefix}ReachFolderA${prefix}ReachCommentInputForFolder`, 'children'))
       .toBe('OneToManyAchildren');
@@ -344,9 +345,8 @@ describe.each(Object.keys(backends))('collection inputs on %s', (backend) => {
     const Hidden = treeType(`${prefix}HiddenComment`);
     const Visible = treeType(`${prefix}VisibleCategory`);
     track(Hidden, Visible);
-    runtime.addNoEndpointType(Hidden);
-    runtime.connect(null, Visible, endpoint(Visible), `${endpoint(Visible)}s`);
-    const schema = runtime.createSchema();
+    connectAll(runtime, [Hidden, Visible]);
+    const schema = runtime.createSchema(undefined, [Visible]);
     expect(fieldType(schema, `${prefix}VisibleCategoryInput`, 'children')).toBe('OneToManyAchildren');
     expect(fieldType(schema, `${prefix}VisibleCategoryInputForUpdate`, 'children')).toBe('OneToManyUchildren');
 
@@ -382,9 +382,8 @@ describe.each(Object.keys(backends))('collection inputs on %s', (backend) => {
     });
     const Category = treeType(`${prefix}RoCategory`);
     track(Shown, Board, Category);
-    runtime.addNoEndpointType(Shown);
-    connectAll(runtime, [Board, Category]);
-    const schema = runtime.createSchema();
+    connectAll(runtime, [Shown, Board, Category]);
+    const schema = runtime.createSchema(undefined, [Board, Category]);
     expect(validateSchema(schema)).toEqual([]);
     expect(fieldType(schema, `${prefix}RoCategoryInput`, 'children')).toBe('OneToManyAchildren');
     expect(fieldType(schema, `${prefix}RoCategoryInputForUpdate`, 'children')).toBe('OneToManyUchildren');
@@ -392,9 +391,8 @@ describe.each(Object.keys(backends))('collection inputs on %s', (backend) => {
     expect(warn.mock.calls.filter(([message]) => String(message).includes('self-referencing'))).toEqual([]);
   });
 
-  // PostgreSQL rejects referenced collections inside embedded objects (INVALID_MODEL).
-  test.skipIf(backend === 'postgres')('gives the unqualified names to a type reached only through an embedded object field', () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  // A self-referencing type is an entity, so it cannot be embedded (#207).
+  test('rejects an embedded value with a self-referencing collection', () => {
     const runtime = backends[backend]();
     const Outline = treeType(`${prefix}EmbOutline`);
     const Document = new GraphQLObjectType({
@@ -405,19 +403,11 @@ describe.each(Object.keys(backends))('collection inputs on %s', (backend) => {
         outline: { type: Outline, extensions: { relation: { embedded: true } } },
       }),
     });
-    const Category = treeType(`${prefix}EmbCategory`);
-    track(Outline, Document, Category);
+    track(Outline, Document);
     runtime.addNoEndpointType(Outline);
-    connectAll(runtime, [Document, Category]);
-    const schema = runtime.createSchema();
-    expect(validateSchema(schema)).toEqual([]);
-    expect(fieldType(schema, `${prefix}EmbDocumentInput`, 'outline')).toBe(`${prefix}EmbOutlineInput`);
-    expect(fieldType(schema, `${prefix}EmbOutlineInput`, 'children')).toBe('OneToManyAchildren');
-    expect(fieldType(schema, `${prefix}EmbCategoryInput`, 'children')).toBe(`OneToMany${prefix}EmbCategoryAchildren`);
-    expect(fieldType(schema, `${prefix}EmbCategoryInputForUpdate`, 'children'))
-      .toBe(`OneToMany${prefix}EmbCategoryUchildren`);
-    expect(warn.mock.calls.map(([message]) => String(message)).filter((message) => message.includes('self-referencing')))
-      .toHaveLength(1);
+    connectAll(runtime, [Document]);
+    expect(() => runtime.createSchema()).toThrow(`${prefix}EmbOutline.parent references ${prefix}EmbOutline, which is `
+      + `registered with addNoEndpointType(); register ${prefix}EmbOutline with connect(), or embed it`);
   });
 
   test('keeps the generated names of a single self-referencing collection (guard)', () => {
@@ -455,7 +445,7 @@ describe.each(['core', 'mongodb'])('self-referencing collections registered afte
     }
   });
 
-  test('rebuilds shared collection inputs when a type without endpoints is registered again', () => {
+  test('rebuilds shared collection inputs when a type left out of the allowlists is registered again', () => {
     const runtime = backends[backend]();
     const Category = new GraphQLObjectType({
       name: `${prefix}SameObjectHidden`,
@@ -473,11 +463,11 @@ describe.each(['core', 'mongodb'])('self-referencing collections registered afte
         name: `${prefix}HiddenRoot${build}`,
         fields: {
           id: { type: GraphQLID },
-          outline: { type: Category, extensions: { relation: { embedded: true } } },
+          outlines: { type: new GraphQLList(Category), extensions: ref('root') },
         },
       }));
-      if (mongoose.models[Category.name]) mongoose.deleteModel(Category.name);
-      runtime.addNoEndpointType(Category);
+      const model = build ? runtime.getModel(Category) : null;
+      runtime.connect(model, Category, endpoint(Category), `${endpoint(Category)}s`);
       connectAll(runtime, [Root]);
       schemas.push(runtime.createSchema(undefined, [Root]));
     }
@@ -692,7 +682,8 @@ describe('inputs that still cannot be generated', () => {
       name: 'CiEmbeddedC',
       fields: () => ({ id: { type: GraphQLID }, as: { type: new GraphQLList(A), extensions: embedded } }),
     });
-    runtime.connect(null, A, 'ciembeddeda', 'ciembeddedas');
+    // Embedded values are registered with addNoEndpointType() (#207).
+    runtime.addNoEndpointType(A);
     runtime.addNoEndpointType(B);
     runtime.connect(null, C, 'ciembeddedc', 'ciembeddedcs');
     return runtime;

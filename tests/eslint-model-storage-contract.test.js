@@ -40,7 +40,7 @@ describe('ESLint modeling storage contract evidence', () => {
     const Child = object('Child', { label: scalar });
     const Root = object('Root', { label: scalar, children: { ...relation(new GraphQLList(Child), undefined, { readOnly: true }), resolve: () => [] } });
     runtime.connect(null, Root, 'root', 'roots');
-    runtime.addNoEndpointType(Child);
+    runtime.connect(null, Child, 'child', 'children');
     expect(() => runtime.createSchema()).toThrow(/requires a child connectionField/);
   });
 
@@ -76,14 +76,15 @@ describe('ESLint modeling storage contract evidence', () => {
     expect(() => describeModels([{ gqltype: Good }])).not.toThrow();
   });
 
-  it('allows supplied Mongo models with a readOnly input-cycle break', () => {
+  it('rejects entities embedded in each other even with supplied Mongo models and a readOnly link', () => {
     const Child = object('Child', () => ({ label: scalar, back: embedded(Root, { readOnly: true }) }));
     const Root = object('Root', { label: scalar, child: embedded(Child) });
     const runtime = createRuntime(createMongoAdapter());
     runtime.preventCreatingCollection(true);
     runtime.connect(supplied(Root), Root, 'root', 'roots');
     runtime.connect(supplied(Child), Child, 'child', 'children');
-    expect(() => runtime.createSchema()).not.toThrow();
+    // A type registered with connect() is an entity, never an embedded value (#207).
+    expect(() => runtime.createSchema()).toThrow(`${Root.name}.child embeds ${Child.name}, which is registered with connect()`);
     expect(() => describeModels([{ gqltype: Root }])).toThrow(/Embedded cycle/);
   });
 
@@ -182,16 +183,21 @@ describe('ESLint modeling storage contract evidence', () => {
     expect(() => describeDatabase([{ gqltype: Whole }])).toThrow(/Whole embedded-object uniqueness/);
   });
 
-  it('installs the entity id resolver on a shared embedded type and preserves own resolvers', () => {
+  it('rejects a type registered with connect() and embedded in another, and keeps the declared id of embedded values', () => {
     const Part = object('Part', { id: { type: GraphQLID }, label: scalar });
-    const own = (row) => row.id;
-    const Custom = object('Custom', { id: { type: GraphQLID, resolve: own }, label: scalar });
-    const Root = object('Root', { label: scalar, value: embedded(Part), custom: embedded(Custom) });
+    const Root = object('Root', { label: scalar, value: embedded(Part) });
+    const shared = createRuntime(createMongoAdapter());
+    shared.preventCreatingCollection(true);
+    for (const type of [Root, Part]) shared.connect(supplied(type), type, type.name.toLowerCase(), `${type.name.toLowerCase()}s`);
+    expect(() => shared.createSchema()).toThrow(`${Root.name}.value embeds ${Part.name}, which is registered with connect()`);
+
+    const Value = object('Value', { id: { type: GraphQLID }, label: scalar });
+    const Owner = object('Owner', { label: scalar, value: embedded(Value) });
     const runtime = createRuntime(createMongoAdapter());
     runtime.preventCreatingCollection(true);
-    for (const type of [Root, Part, Custom]) runtime.connect(supplied(type), type, type.name.toLowerCase(), `${type.name.toLowerCase()}s`);
+    runtime.addNoEndpointType(Value);
+    runtime.connect(supplied(Owner), Owner, 'owner', 'owners');
     runtime.createSchema();
-    expect(Part.getFields().id.resolve({ _id: 'stored', id: 'declared' })).toBe('stored');
-    expect(Custom.getFields().id.resolve).toBe(own);
+    expect(Value.getFields().id.resolve).toBeUndefined();
   });
 });

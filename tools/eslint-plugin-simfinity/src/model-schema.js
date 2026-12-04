@@ -9,6 +9,8 @@ export const messages = {
   schemaEmptyEmbedded: '{{owner}}.{{field}} is omitted from generated {{operations}} inputs because its embedded input is empty. A controller or registered mutation can supply intentional server-owned values.',
   schemaEmptyAdded: '{{owner}}.{{field}} has no generated added operation after excluding the child back-reference. Create children through their own or a registered mutation.',
   schemaEmptyUpdated: '{{owner}}.{{field}} has no generated updated operation because its child update input is empty. Use a registered mutation to update these children.',
+  schemaReferencesValue: '{{owner}}.{{field}} references {{target}}, which is registered with addNoEndpointType(); register {{target}} with connect(), or embed it. createSchema() rejects it since Simfinity 3.19.4.',
+  schemaEmbedsEntity: '{{owner}}.{{field}} embeds {{target}}, which is registered with connect(); embed a type registered with addNoEndpointType(), or make {{owner}}.{{field}} a reference. createSchema() rejects it since Simfinity 3.19.4.',
   schemaBoundType: '{{owner}} was bound to another runtime by an earlier schema. Define a fresh GraphQL type for this runtime; generated relation resolvers retain their original runtime.',
   schemaBoundField: '{{owner}}.{{field}} retains a relation resolver or its extensions from another runtime. Define this field for the receiving runtime or omit the copied resolver.',
 };
@@ -103,11 +105,30 @@ function reachableInputs(graph, roots, byName) {
   return reached;
 }
 
+// A type registered with addNoEndpointType() is an embedded value (#207): no non-embedded relation may
+// target it, and a type registered with connect() is never embedded. createSchema() checks every relation
+// field of every registered type whose target is registered, virtual or not.
+function inspectEmbeddedValues(graph, registrations, byName, errors) {
+  for (const registration of registrations) {
+    for (const field of registration.type?.fields?.values() || []) {
+      const relation = graph.property(field.extensions, 'relation');
+      if (!relation.known || !relation.value || !field.embedded.known) continue;
+      const target = graph.shape(field.type)?.named;
+      const child = target?.name && byName.get(target.name);
+      if (!child || child.type !== target) continue;
+      const data = { owner: registration.type.name, field: field.name, target: target.name };
+      if (field.embedded.value && child.endpoint) errors.push({ node: field.node, messageId: 'schemaEmbedsEntity', data });
+      if (!field.embedded.value && !child.endpoint) errors.push({ node: field.node, messageId: 'schemaReferencesValue', data });
+    }
+  }
+}
+
 function inspectInputs(graph, errors, warnings) {
   for (const build of graph.builds) {
     if (!graph.closed(build)) continue;
     const registrations = graph.registrationsFor(build.runtime, build.node);
     const { byName, results } = projections(graph, registrations);
+    inspectEmbeddedValues(graph, registrations, byName, errors);
     const roots = includedRoots(graph, build, registrations);
     const reachable = reachableInputs(graph, roots, byName);
     for (const registration of registrations) {

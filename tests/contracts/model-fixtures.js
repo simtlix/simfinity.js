@@ -245,7 +245,13 @@ export const createContractModelFixtures = ({ hookEvents = [], scopes = {} } = {
   }
 
   const registrations = [
-    { gqltype: ContractLabel, endpoint: false },
+    // Referenced by ContractSerie.label, so an entity (#207).
+    {
+      gqltype: ContractLabel,
+      endpoint: true,
+      simpleEntityEndpointName: 'contractlabel',
+      listEntitiesEndpointName: 'contractlabels',
+    },
     { gqltype: ContractDirector, endpoint: false },
     { gqltype: ContractCredit, endpoint: false },
     {
@@ -281,7 +287,13 @@ export const createContractModelFixtures = ({ hookEvents = [], scopes = {} } = {
       simpleEntityEndpointName: 'contractassignment',
       listEntitiesEndpointName: 'contractassignments',
     },
-    { gqltype: ContractNote, endpoint: false },
+    // The items of ContractSerie.notes, so an entity (#207).
+    {
+      gqltype: ContractNote,
+      endpoint: true,
+      simpleEntityEndpointName: 'contractnote',
+      listEntitiesEndpointName: 'contractnotes',
+    },
   ];
 
   return { types, registrations, hookEvents };

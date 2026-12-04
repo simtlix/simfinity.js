@@ -113,7 +113,7 @@ For builds and hosting, see the [website maintainer guide](docs/.vitepress/READM
 ## 📦 Installation
 
 ```bash
-npm install @simtlix/simfinity-js graphql@^16.11.0 mongoose@^8.24.2
+npm install @simtlix/simfinity-js graphql@^16.11.0 mongoose@^8.24.10
 ```
 
 **Prerequisites**: Simfinity.js requires `mongoose` and `graphql` as peer dependencies. Keep them within the ranges above so your application and Simfinity share a single Mongoose and GraphQL instance; npm reports an out-of-range version as a peer conflict. The MCP transports need the optional peer `@modelcontextprotocol/sdk@^1.31.0`, which is not installed automatically, and `graphql-middleware` is not a Simfinity dependency.
@@ -173,7 +173,7 @@ Compatibility tests run the same GraphQL schemas and query corpus against both d
 The [complete quick start](docs/guide/getting-started.md) includes MongoDB setup, installation, and working create, read, update, and delete operations. Simfinity uses ES modules and named exports.
 
 ```sh
-npm install @simtlix/simfinity-js graphql@^16.11.0 mongoose@^8.24.2 graphql-yoga@^5
+npm install @simtlix/simfinity-js graphql@^16.11.0 mongoose@^8.24.10 graphql-yoga@^5
 ```
 
 Set `"type": "module"` in your application's `package.json`, then create `server.js`:
@@ -874,15 +874,16 @@ simfinity.connect(null, AuthorType, 'author', 'authors');
 simfinity.connect(null, BookType, 'book', 'books');
 simfinity.connect(null, CommentType, 'comment', 'comments');
 
-// Or use addNoEndpointType for types that don't need direct queries/mutations
-simfinity.addNoEndpointType(AuthorType);
+// A referenced type is always an entity registered with connect(). To give it no root
+// queries or mutations, leave it out of the createSchema() allowlists.
+const schema = simfinity.createSchema([BookType, CommentType], [BookType, CommentType]);
 ```
 
 That's it! All relationship resolvers are automatically generated when you connect your types.
 
 ### Adding Types Without Endpoints
 
-Use `addNoEndpointType()` for types that should be included in the GraphQL schema but don't need their own CRUD operations:
+Use `addNoEndpointType()` for embedded value types, which are stored inside the record that embeds them and have no CRUD operations of their own:
 
 ```javascript
 simfinity.addNoEndpointType(TypeName);
@@ -893,7 +894,9 @@ simfinity.addNoEndpointType(TypeName);
 | Method | Use Case | Creates Endpoints | Use Example |
 |--------|----------|-------------------|-------------|
 | `connect()` | Types that need CRUD operations | ✅ Yes | User, Product, Order |
-| `addNoEndpointType()` | Types only used in relationships | ❌ No | Address, Settings, Director |
+| `addNoEndpointType()` | Embedded values (`relation.embedded: true`); they may reference entities, but nothing may reference them | ❌ No | Address, Settings, Director |
+
+A type that a reference or a referenced collection targets must be registered with `connect()`, and a `connect()` type cannot be embedded: `createSchema()` rejects both with `INVALID_MODEL`. See [embedded values and entities](https://simtlix.github.io/simfinity.js/guide/relationships.html#embedded-values-and-entities).
 
 #### Perfect Example: TV Series with Embedded Director
 
@@ -2847,7 +2850,7 @@ simfinity.registerMutation(
 Include types in the schema without generating endpoints. See the [detailed guide on addNoEndpointType()](#adding-types-without-endpoints) for when and how to use this pattern:
 
 ```javascript
-// This type can be used in relationships but won't have queries/mutations
+// An embedded value: other types embed it (relation.embedded: true); it gets no queries/mutations
 simfinity.addNoEndpointType(AddressType);
 ```
 
@@ -2938,11 +2941,13 @@ Since 3.16.0, `updateObject()`, `deleteObject()` and `transitionObject()` run th
 
 For jobs, workers, webhooks and other server code, read [server-side operations](docs/guide/server-side-operations.md): it shows when to use a mutation with nested writes, a controller hook, in-process execution of the generated schema, a custom mutation with `saveObject()` or the native model with the session, and what each of them runs. [Usage anti-patterns](docs/guide/anti-patterns.md) lists the approaches to avoid.
 
-The optional [application ESLint plugin](docs/guide/linting.md) provides fourteen error rules and opt-in modeling advice for specific Simfinity 3.8.0 contracts, including permission-map shapes, rule composition, required role/permission names and malformed authorization expressions. Install the separate development tool with `npm install --save-dev 'eslint@^9.30.1' '@simtlix/eslint-plugin-simfinity@0.5.0'`. It has no automatic permission or storage fixes. It complements the application skills; it does not certify authorization, scopes or transaction safety.
+The optional [application ESLint plugin](docs/guide/linting.md) provides fourteen error rules and opt-in modeling advice for specific Simfinity 3.8.0 contracts, including permission-map shapes, rule composition, required role/permission names and malformed authorization expressions. Install the separate development tool with `npm install --save-dev 'eslint@^9.30.1' '@simtlix/eslint-plugin-simfinity@0.6.0'`. It has no automatic permission or storage fixes. It complements the application skills; it does not certify authorization, scopes or transaction safety.
 
 Plugin 0.3.1 recognizes `registerView()` without adding rules or changing the preset contract. Plugin 0.3.0 adds `valid-policy-expression` to the recommended preset, following 0.2.0's checks for async authorization extractors and Envelop plugins passed to runtime middleware. These three contracts were revalidated against Simfinity 3.8.0 and 3.10.0. Upgrading can introduce diagnostics for malformed policies. See the linting guide for examples and analysis limits.
 
 Plugin 0.5.0 covers the modeling catalogue (#116) with bounded checks for fields, engine storage, registrations, generated inputs and runtime-bound schema copies. It adds `valid-model-fields`, `valid-model-storage` and `valid-model-schema` to `recommended-3.8`, and extends collection-link and cloning checks. Accepted omissions and contextual choices appear only in the optional `advice-3.8` preset. Upgrading can introduce new errors; see the [coverage matrix and limits](docs/guide/linting.md#modeling-catalogue-coverage).
+
+Plugin 0.6.0 adds to `valid-model-schema` the embedded-value rule that Simfinity 3.19.4 enforces (#207): a reference to a type registered with `addNoEndpointType()`, or an embedded field whose type is registered with `connect()`, is an error.
 
 ## 🤖 MCP Generation
 

@@ -366,7 +366,11 @@ describe('embedded cycles', () => {
     runtime.preventCreatingCollection(true);
     registrations[registration](runtime, types);
 
-    expect(() => runtime.createSchema()).toThrow(embeddedCycle);
+    // B.a embeds the entity A, which #207 rejects before any model is built; with B unregistered, the
+    // cycle is found when A's model is generated.
+    expect(() => runtime.createSchema()).toThrow(registration === 'an unregistered embedded type' ? embeddedCycle
+      : invalidModel(`${types.B.name}.a embeds ${types.A.name}, which is registered with connect(); `
+        + `embed a type registered with addNoEndpointType(), or make ${types.B.name}.a a reference`));
     // No model is generated for either type.
     expect(mongoose.modelNames().filter((name) => name.startsWith(prefix)))
       .toEqual(registration === 'a supplied model' ? [types.A.name] : []);

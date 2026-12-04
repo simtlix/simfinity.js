@@ -387,11 +387,12 @@ export const createMongoAdapter = (options) => {
     prepare(registrations, preparationOptions) {
       for (const registration of registrations) assertVersionModel(registration);
       integrity.prepare(registrations, preparationOptions);
-      // A no-endpoint type whose relations are all embedded gets no model (#201). Its storage is
-      // checked as generating its model checked it, so an embedded cycle still fails here.
+      // A no-endpoint type is an embedded value and gets no model (#201, #207). The storage of one with
+      // relations is checked as generating its model checked it, so an embedded cycle or an unstorable
+      // reference still fails here.
       for (const registration of registrations) {
-        if (registration.endpoint || registration.model || registration.needsModel) continue;
-        if (Object.values(registration.gqltype.getFields()).some((field) => field.extensions?.relation?.embedded)) {
+        if (registration.endpoint || registration.model) continue;
+        if (Object.values(registration.gqltype.getFields()).some((field) => field.extensions?.relation)) {
           assertEmbeddableType(registration.gqltype);
         }
       }

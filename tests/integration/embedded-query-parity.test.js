@@ -16,7 +16,10 @@ const fixture = () => {
   const TargetDetail = new GraphQLObjectType({ name: 'EmbeddedTargetDetail', fields: { x: { type: new GraphQLList(GraphQLInt) } } });
   const Target = new GraphQLObjectType({ name: 'EmbeddedTarget', fields: { id: { type: GraphQLID }, key: { type: GraphQLString }, details: { type: new GraphQLList(TargetDetail), extensions: { relation: { embedded: true } } } } });
   const Scalar = new GraphQLObjectType({ name: 'EmbeddedScalar', fields: { n: { type: GraphQLInt } } });
-  const types = [Target, TargetDetail, Scalar];
+  // Embedded values are registered with addNoEndpointType(); reference targets and collection items are
+  // entities (#207).
+  const types = [TargetDetail, Scalar];
+  const entities = [Target];
   const roots = [];
   const idRoots = [];
   for (const owned of [false, true]) {
@@ -32,7 +35,7 @@ const fixture = () => {
     const Leaf = new GraphQLObjectType({ name: `EmbeddedLeaf${suffix}`, fields });
     const Branch = new GraphQLObjectType({ name: `EmbeddedBranch${suffix}`, fields: { ...fields, nested: { type: new GraphQLList(Leaf), extensions: { relation: { embedded: true } } } } });
     const Child = new GraphQLObjectType({ name: `EmbeddedChild${suffix}`, fields: { id: { type: GraphQLID }, owner: { type: GraphQLID }, n: { type: GraphQLInt } } });
-    types.push(Child);
+    entities.push(Child);
     const Root = new GraphQLObjectType({ name: `EmbeddedRoot${suffix}`, fields: { children: { type: new GraphQLList(Child), extensions: { relation: { embedded: false, connectionField: 'owner' } } }, id: { type: GraphQLID }, key: { type: GraphQLString }, bucket: { type: GraphQLString }, enabled: { type: GraphQLBoolean }, date: { type: DateTime }, dates: { type: new GraphQLList(DateTime) }, p: { type: Scalar, extensions: { relation: { embedded: true } } }, w: { type: Branch, extensions: { relation: { embedded: true } } }, a: { type: new GraphQLList(Branch), extensions: { relation: { embedded: true } } } } });
     types.push(Leaf, Branch); roots.push(Root);
   }
@@ -43,10 +46,7 @@ const fixture = () => {
     types.push(Detail);
     return new GraphQLObjectType({ name: `EmbeddedUnique${array}`, fields: { id: { type: GraphQLID }, key: { type: GraphQLString }, w: { type: Detail, extensions: { relation: { embedded: true } } } } });
   });
-  // An entity type that is also embedded, singular and as a list (registered on MongoDB only).
-  const Part = new GraphQLObjectType({ name: 'EmbeddedPart', fields: { id: { type: GraphQLID }, sku: { type: GraphQLString } } });
-  const PartBox = new GraphQLObjectType({ name: 'EmbeddedPartBox', fields: { id: { type: GraphQLID }, key: { type: GraphQLString }, part: { type: Part, extensions: { relation: { embedded: true } } }, parts: { type: new GraphQLList(Part), extensions: { relation: { embedded: true } } } } });
-  return { types, roots, idRoots, Stateful, uniqueTypes, Target, Part, PartBox };
+  return { types, entities, roots, idRoots, Stateful, uniqueTypes, Target };
 };
 const inputs = [
   {}, { a: null }, { a: [] }, { a: [null] }, { a: [{}] }, { a: [{ x: null, n: null }] },
@@ -78,11 +78,11 @@ describe.skipIf(!mongoUri || !postgresUri)('embedded query differential parity',
     for (const b of backends) {
       if (!b.api.initializeDatabase) b.api.preventCreatingCollection(true);
       b.fixture.types.forEach((t) => b.api.addNoEndpointType(t));
+      b.fixture.entities.forEach((t) => b.api.connect(null, t, t.name.toLowerCase(), `${t.name.toLowerCase()}s`));
       b.fixture.roots.forEach((t, i) => b.api.connect(null, t, `item${i}`, `items${i}`));
       b.api.connect(null, b.fixture.Stateful, 'stateful', 'statefuls', null, null, { initialState: { name: 'ALPHA', value: 'zzz' }, actions: { finish: { from: { name: 'ALPHA', value: 'zzz' }, to: { name: 'ZETA', value: 'aaa' } } } });
       b.fixture.uniqueTypes.forEach((t, i) => b.api.connect(null, t, `unique${i}`, `uniques${i}`));
       b.fixture.idRoots.forEach((t, i) => b.api.connect(null, t, `idItem${i}`, `idItems${i}`));
-      if (!b.api.initializeDatabase) [b.fixture.Part, b.fixture.PartBox].forEach((t) => b.api.connect(null, t, t.name.toLowerCase(), `${t.name.toLowerCase()}s`));
       b.schema = b.api.createSchema();
       if (b.api.initializeDatabase) await b.api.initializeDatabase();
       else for (const { model } of b.api.getRegistrations()) if (model) await model.createCollection();
@@ -155,7 +155,7 @@ describe.skipIf(!mongoUri || !postgresUri)('embedded query differential parity',
       const targetA = await targetModel.create({ key: 'leadA', details: [{ x: [1, 2] }, { x: [3] }] });
       const targetB = await targetModel.create({ key: 'leadB', details: [{ x: [2] }] });
       const root = await b.api.getModel(b.fixture.roots[1]).create({ key: 'joined', bucket: 'joined', a: [{ x: [1, 2], ref: targetA._id }, { x: [3], ref: targetA._id }, { x: [2], ref: targetB._id }] });
-      const childType = b.fixture.types.find((t) => t.name === 'EmbeddedChildOwned');
+      const childType = b.fixture.entities.find((t) => t.name === 'EmbeddedChildOwned');
       for (const n of [1, 2, 3]) await b.api.getModel(childType).create({ owner: root._id, n });
     }
     const sources = [
@@ -355,28 +355,6 @@ describe.skipIf(!mongoUri || !postgresUri)('embedded query differential parity',
       { groupId: null, facts: { count: 1, first: 'k4' } },
       ...[['k2', 1], ['k3', 2], ['k1', 3]].map(([first, n]) => ({ groupId: embeddedId(backends[index], n), facts: { count: 1, first } })),
     ]));
-  });
-  it('filters and groups an entity type embedded in MongoDB documents by the ids reads return', async () => {
-    const [mongo] = backends;
-    const created = await execute(mongo, 'mutation{addembeddedpartbox(input:{key:"b1",part:{sku:"p"},parts:[{sku:"a"},{sku:"b"}]}){id}}');
-    expect(created.errors).toBeUndefined();
-    await mongo.api.getModel(mongo.fixture.PartBox).create({ key: 'b2', part: { id: embeddedId(mongo, 21), sku: 'q' }, parts: [{ id: embeddedId(mongo, 22), sku: 'c' }] });
-    const read = await execute(mongo, '{embeddedpartboxs(sort:{terms:[{field:"key",order:ASC}]}){key part{id} parts{id}}}');
-    expect(read.errors).toBeUndefined();
-    const rows = read.data.embeddedpartboxs;
-    // Singular copies have no subdocument `_id` and return the declared id; list items return their `_id`.
-    expect(rows.map((row) => row.part)).toEqual([{ id: null }, { id: embeddedId(mongo, 21) }]);
-    expect(rows.map((row) => row.parts.length)).toEqual([2, 1]);
-    const filterKeys = async (field, value) => {
-      const result = await execute(mongo, `query($v:QLValue){embeddedpartboxs(${field}:{terms:[{path:"id",value:$v}]}){key}}`, { v: value });
-      expect(result.errors).toBeUndefined();
-      return result.data.embeddedpartboxs.map((row) => row.key);
-    };
-    for (const row of rows) for (const { id } of row.parts) expect(await filterKeys('parts', id), `parts.id ${id}`).toEqual([row.key]);
-    expect(await filterKeys('part', embeddedId(mongo, 21))).toEqual(['b2']);
-    const grouped = await execute(mongo, '{embeddedpartboxs_aggregate(aggregation:{groupId:"parts.id",facts:[{operation:MIN,factName:"first",path:"key"}]},sort:{terms:[{field:"first",order:ASC}]}){groupId facts}}');
-    expect(grouped.errors).toBeUndefined();
-    expect(JSON.parse(JSON.stringify(grouped.data.embeddedpartboxs_aggregate))).toEqual(rows.map((row) => ({ groupId: row.parts.map(({ id }) => id), facts: { first: row.key } })));
   });
 
 });

@@ -121,7 +121,7 @@ const backends = [
       createBlogFixture(api);
       createAggregationScopeFixture(api);
       const schema = api.createSchema();
-      for (const { model } of api.getRegistrations()) await model.createCollection();
+      for (const { model } of api.getRegistrations()) if (model) await model.createCollection();
       return { fixture, schema };
     },
     async destroy() {
