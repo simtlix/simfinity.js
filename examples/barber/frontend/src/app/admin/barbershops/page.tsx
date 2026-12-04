@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useSimfinityClient } from '@/lib/simfinity';
 import { useT } from '@/hooks/useT';
@@ -26,8 +26,13 @@ export default function AdminBarbershopsPage() {
   const [data, setData] = useState<Record<string, unknown>[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
+  // Only the latest request may update the table: changing the search field and then typing starts two
+  // fetches, and an earlier, wider one must not overwrite a later answer that arrived first.
+  const latestRequest = useRef(0);
 
   const fetchData = useCallback(async () => {
+    const request = ++latestRequest.current;
+    const current = () => request === latestRequest.current;
     setLoading(true);
     try {
       let query = client
@@ -50,6 +55,7 @@ export default function AdminBarbershopsPage() {
       }
 
       const results = await query.exec();
+      if (!current()) return;
       const filtered = results as Record<string, unknown>[];
 
       setData(filtered);
@@ -69,11 +75,14 @@ export default function AdminBarbershopsPage() {
           }
         }
         const agg = await aggQuery.exec();
+        if (!current()) return;
         setTotal(agg.reduce((total, group) => total + group.facts.total, 0));
       } catch {
+        if (!current()) return;
         setTotal(filtered.length);
       }
     } catch {
+      if (!current()) return;
       setData([]);
       setTotal(0);
     }
