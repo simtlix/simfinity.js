@@ -28,7 +28,6 @@ tester.run('model schema registrations', rule, {
     code(embedded('Value', '', 'readOnly: true')),
     code(embedded('new List(Value)', '', 'readOnly: true')),
     code('{ type: Value, resolve: () => ({}), extensions: { virtual: true } }'),
-    code(embedded(), '', connect('Value') + 'api.createSchema();'),
     code(embedded(), 'api.addNoEndpointType(Value);'),
     code(embedded(), '', 'api.addNoEndpointType(new Type({ name: "Value", fields: { other: { type: StringType } } })); api.createSchema();'),
     code(embedded(), '', ''),
@@ -55,6 +54,49 @@ tester.run('model schema registrations', rule, {
     invalid(code(embedded(), 'const other = createRuntime(adapter); other.addNoEndpointType(Value);'), 'schemaUnregisteredTarget'),
     invalid(code(embedded(), '', 'const same = api; const build = same.createSchema; build();'), 'schemaUnregisteredTarget'),
     { ...invalid(code(embedded('Value as OutputType')), 'schemaUnregisteredTarget'), languageOptions: { parser } },
+  ],
+});
+
+// #207: a type registered with addNoEndpointType() is an embedded value. It may reference entities, but no
+// non-embedded relation may target it, and a type registered with connect() is never embedded.
+const noEndpoint = 'api.addNoEndpointType(Value);\n';
+const phone = "const Phone = new Type({ name: 'Phone', fields: () => ({ number: { type: StringType }, owner: " + ref('Owner') + ' }) });\n';
+tester.run('model schema embedded values', rule, {
+  valid: [
+    code(ref(), '', connect('Value') + 'api.createSchema();'),
+    code(ref('new List(Value)'), '', connect('Value') + 'api.createSchema();'),
+    code(embedded(), noEndpoint),
+    code(embedded('new List(Value)'), noEndpoint),
+    imports + runtime + phone + owner(embedded('new List(Phone)')) + 'api.addNoEndpointType(Phone);\n' + connect('Owner') + 'api.createSchema();',
+    code(ref(), '', 'api.createSchema();'),
+    code('{ type: Value, extensions: { relation: { embedded: flag } } }', noEndpoint),
+    code('{ type: Value, extensions: { relation: settings } }', noEndpoint),
+    code('{ type: Value, extensions: settings }', noEndpoint),
+    code(ref(), '', 'if (condition) api.addNoEndpointType(Value); api.createSchema();'),
+    code(ref(), '', 'bootstrap(api); api.addNoEndpointType(Value); api.createSchema();'),
+    code(ref(), '', 'api.addNoEndpointType(new Type({ name: "Value", fields: { other: { type: StringType } } })); api.createSchema();'),
+    code(embedded(), '', connect('Value')),
+    code(ref(), noEndpoint, ''),
+    // A module facade is shared with other files, which may register the type with connect() too.
+    code(ref(), noEndpoint).replace(runtime, "import * as api from '@simtlix/simfinity-postgres';\n"),
+    code(ref(), noEndpoint).replace(runtime, "import * as api from '@simtlix/simfinity-js';\n"),
+  ],
+  invalid: [
+    ...['Value', 'new NonNull(Value)', 'new List(Value)', 'new NonNull(new List(new NonNull(Value)))']
+      .map(type => invalid(code(ref(type), noEndpoint), 'schemaReferencesValue')),
+    invalid(code('{ type: Value, extensions: { relation: {} } }', noEndpoint), 'schemaReferencesValue'),
+    invalid(code('{ type: Value, extensions: { relation: { embedded: false } } }', noEndpoint), 'schemaReferencesValue'),
+    invalid(code(ref(), '', noEndpoint + 'api.createSchema(undefined, []);'), 'schemaReferencesValue'),
+    invalid(code(ref(), noEndpoint).replace(runtime, "import { createPostgres } from '@simtlix/simfinity-postgres';\nconst api = createPostgres({ pool, schema: 'app' });\n"), 'schemaReferencesValue'),
+    invalid(imports + runtime + "const Note = new Type({ name: 'Note', fields: () => ({ text: { type: StringType }, reply: " + ref('Note')
+      + ' }) });\n' + owner(embedded('Note')) + 'api.addNoEndpointType(Note);\n' + connect('Owner') + 'api.createSchema();', 'schemaReferencesValue'),
+    ...['Value', 'new NonNull(Value)', 'new List(Value)'].map(type => invalid(code(embedded(type), connect('Value')), 'schemaEmbedsEntity')),
+    {
+      code: imports + runtime + valueType + "const Other = new Type({ name: 'Other', fields: { value: " + ref('Value') + ' } });\n'
+        + owner(embedded('Other')) + noEndpoint + connect('Other') + connect('Owner') + 'api.createSchema();',
+      errors: [{ messageId: 'schemaReferencesValue' }, { messageId: 'schemaEmbedsEntity' }],
+    },
+    { ...invalid(code(ref('Value as OutputType'), noEndpoint), 'schemaReferencesValue'), languageOptions: { parser } },
   ],
 });
 
@@ -102,7 +144,9 @@ api.createSchema(undefined, [Owner]);`, 'schemaRequiredEmpty'),
     invalid(emptyCode(required(), 'api.createSchema(undefined, []); api.createSchema();'), 'schemaRequiredEmpty'),
     invalid(emptyCode(required(), 'api.createSchema(undefined, [Parent]);', empty + "const Parent = new Type({ name: 'Parent', fields: () => ({ children: " + ref('new List(Owner)') + ' }) });' + connect('Parent')), 'schemaRequiredEmpty'),
     invalid(emptyCode(required(), 'api.createSchema();', "const Empty = new Type({ name: 'Empty', fields: { id: { type: ID } } }); api.addNoEndpointType(Empty);\n"), 'schemaRequiredEmpty'),
-    invalid(emptyCode(required(), 'api.createSchema();', "const Empty = new Type({ name: 'Empty', fields: { state: { type: StringType } } }); api.connect(null, Empty, 'empty', 'empties', null, null, { initialState: initial, actions: {} });\n"), 'schemaRequiredEmpty'),
+    // #207: an embedded connect() type fails createSchema() before its inputs are built.
+    { code: emptyCode(required(), 'api.createSchema();', "const Empty = new Type({ name: 'Empty', fields: { state: { type: StringType } } }); api.connect(null, Empty, 'empty', 'empties', null, null, { initialState: initial, actions: {} });\n"),
+      errors: [{ messageId: 'schemaEmbedsEntity' }, { messageId: 'schemaRequiredEmpty' }] },
   ],
 });
 
