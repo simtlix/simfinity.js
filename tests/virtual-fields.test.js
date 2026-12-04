@@ -778,6 +778,8 @@ describe('custom adapters', () => {
 
 describe('the warning for readOnly fields with arguments and their own resolver', () => {
   const Target = new GraphQLObjectType({ name: 'VfLegacyTarget', fields: { id: { type: GraphQLID } } });
+  // A referenced type is an entity, separate from the embedded value type (#207).
+  const Entity = new GraphQLObjectType({ name: 'VfLegacyEntity', fields: { id: { type: GraphQLID } } });
   const Legacy = new GraphQLObjectType({
     name: 'VfLegacy',
     fields: {
@@ -799,7 +801,7 @@ describe('the warning for readOnly fields with arguments and their own resolver'
         type: GraphQLString, args: { date: { type: GraphQLString } }, resolve: () => 'v', extensions: { readOnly: true, virtual: true },
       },
       reference: {
-        type: Target, args: { date: { type: GraphQLString } }, resolve: () => null, extensions: { readOnly: true, relation: {} },
+        type: Entity, args: { date: { type: GraphQLString } }, resolve: () => null, extensions: { readOnly: true, relation: {} },
       },
       noArgs: { type: GraphQLString, resolve: () => 'x', extensions: { readOnly: true } },
       writable: { type: GraphQLString, args: { date: { type: GraphQLString } }, resolve: () => 'x' },
@@ -810,6 +812,7 @@ describe('the warning for readOnly fields with arguments and their own resolver'
     const runtime = createRuntime(createMemoryAdapter());
     runtime.connect(null, Legacy, 'vfLegacy', 'vfLegacies');
     runtime.addNoEndpointType(Target);
+    runtime.connect(null, Entity, 'vfLegacyEntity', 'vfLegacyEntities');
     runtime.createSchema();
     runtime.createSchema();
     const messages = warn.mock.calls.map(([message]) => message).filter((message) => message.includes('is not virtual'));

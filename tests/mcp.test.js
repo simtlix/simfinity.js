@@ -74,7 +74,7 @@ describe('MCP generation', () => {
   beforeAll(() => {
     simfinity.preventCreatingCollection(true);
 
-    simfinity.addNoEndpointType(AuthorType);
+    simfinity.connect(null, AuthorType, 'mcpauthor', 'mcpauthors');
     simfinity.connect(
       null,
       BookType,

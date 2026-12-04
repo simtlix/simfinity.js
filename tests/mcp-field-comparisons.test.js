@@ -22,7 +22,7 @@ const fixture = (valuePath = true) => {
     id: { type: GraphQLID }, stock: { type: GraphQLInt }, threshold: { type: GraphQLInt }, name: { type: GraphQLString }, suffix: { type: GraphQLString },
     shop: { type: Shop, extensions: { relation: { embedded: false } } },
   } });
-  api.addNoEndpointType(Shop);
+  api.connect(null, Shop, 'mcpFcShop', 'mcpFcShops');
   api.connect(null, Product, 'mcpFcProduct', 'mcpFcProducts');
   return { calls, schema: api.createSchema() };
 };

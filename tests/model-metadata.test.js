@@ -24,7 +24,7 @@ describe('driver-free model metadata', () => {
       ranks: { type: new GraphQLList(new GraphQLNonNull(GraphQLInt)), extensions: { readOnly: true } },
     }) });
     const Note = new GraphQLObjectType({ name: 'Note', fields: { text: { type: GraphQLString } } });
-    const { entities } = describeModels([{ gqltype: Parent }, { gqltype: Tag, endpoint: false }, { gqltype: Address, endpoint: false }]);
+    const { entities } = describeModels([{ gqltype: Parent }, { gqltype: Tag, endpoint: true }, { gqltype: Address, endpoint: false }]);
     expect(entities.map((e) => e.name)).toEqual(['Child', 'Note', 'Parent', 'Tag']);
     const child = entities.find((e) => e.name === 'Child');
     expect(child.fields.filter((f) => f.storageName === 'parent_id')).toEqual([
@@ -34,6 +34,30 @@ describe('driver-free model metadata', () => {
     expect(child.fields.find((f) => f.name === 'ranks')).toMatchObject({ scalar: 'Int', list: true, itemRequired: true, required: false, readOnly: true });
     expect(entities.find((e) => e.name === 'Note').fields).toContainEqual(expect.objectContaining({ storageName: 'parent_id', target: 'Parent', private: true }));
     expect(entities.find((e) => e.name === 'Parent').fields.find((f) => f.name === 'addresses')).toMatchObject({ kind: 'embedded', required: true, list: true, itemRequired: true, fields: expect.arrayContaining([expect.objectContaining({ target: 'Tag' })]) });
+  });
+
+  // #207: as in createSchema(), a registration that states its kind keeps embedded values and entities apart.
+  it('rejects references to no-endpoint registrations and embedded endpoint registrations', () => {
+    const Value = new GraphQLObjectType({ name: 'MetaValue', fields: { label: { type: GraphQLString } } });
+    const owner = (extensions, type = Value) => new GraphQLObjectType({ name: 'MetaOwner', fields: {
+      id: { type: GraphQLID }, value: { type, extensions },
+    } });
+    const invalidModel = (message) => expect.objectContaining({ message, extensions: expect.objectContaining({ code: 'INVALID_MODEL', status: 400 }) });
+    const references = invalidModel('MetaOwner.value references MetaValue, which is registered with addNoEndpointType(); '
+      + 'register MetaValue with connect(), or embed it');
+    const embeds = invalidModel('MetaOwner.value embeds MetaValue, which is registered with connect(); '
+      + 'embed a type registered with addNoEndpointType(), or make MetaOwner.value a reference');
+    for (const type of [Value, new GraphQLList(Value)]) {
+      expect(() => describeModels([{ gqltype: owner(relation('ownerId'), type), endpoint: true }, { gqltype: Value, endpoint: false }]))
+        .toThrow(type === Value ? references : invalidModel(expect.stringMatching(/^MetaOwner\.value references MetaValue/)));
+      expect(() => describeModels([{ gqltype: owner(relation(undefined, true), type), endpoint: true }, { gqltype: Value, endpoint: true }]))
+        .toThrow(embeds);
+    }
+    // A registration without a boolean endpoint is described as an entity wherever it is used, as before.
+    expect(describeModels([{ gqltype: owner(relation(undefined, true)) }, { gqltype: Value }]).entities.map((e) => e.name))
+      .toEqual(['MetaOwner', 'MetaValue']);
+    expect(describeModels([{ gqltype: owner(relation('valueId')) }, { gqltype: Value, endpoint: true }]).entities.map((e) => e.name))
+      .toEqual(['MetaOwner', 'MetaValue']);
   });
 
   it('does not guess targets for scalar IDs and retains declarative indexes', () => {

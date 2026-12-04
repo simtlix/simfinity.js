@@ -319,16 +319,16 @@ describe('startup validation', () => {
     expect(seen.createModel).toEqual(['id', 'name', 'price', 'version']);
   });
 
-  it('rejects a protected type that is not an entity, and accepts one that is a relation target', () => {
+  it('rejects a protected type that is not an entity, and accepts a relation target without root fields', () => {
     const Producto = productType();
     const runtime = createRuntime(createAdapter());
     runtime.addNoEndpointType(Producto);
     expectError(thrown(() => runtime.createSchema()), invalidModel(ENTITY('Producto')));
 
     const { Pedido, Item } = storeTypes();
-    const target = createRuntime(createAdapter());
-    target.addNoEndpointType(Item);
-    connectAll(target, Pedido).createSchema();
+    // A relation target is an entity registered with connect() (#207), left out of the allowlists here.
+    const target = connectAll(createRuntime(createAdapter()), Pedido, Item);
+    target.createSchema([Pedido], [Pedido]);
     expect(hasVersionField(Item)).toBe(true);
   });
 
@@ -591,11 +591,9 @@ describe('startup validation', () => {
     }
 
     const { Pedido, Item } = storeTypes();
-    const target = createRuntime(createAdapter());
-    target.addNoEndpointType(Item);
-    connectAll(target, Pedido);
+    const target = connectAll(createRuntime(createAdapter()), Pedido, Item);
     target.registerMutation('crearItem', 'crear', null, Item, () => null);
-    expect(fieldList(target.createSchema(), 'Item')).toContain('version: RecordVersion!');
+    expect(fieldList(target.createSchema([Pedido], [Pedido]), 'Item')).toContain('version: RecordVersion!');
 
     const Producto = productType();
     const first = connectAll(createRuntime(createAdapter()), Producto);

@@ -449,7 +449,7 @@ describe('MongoDB embedded null hydration', () => {
       expect(getterCalls).toEqual([]);
     });
 
-    test('reads the stored `_id` of a subdocument as the `id` it holds', async () => {
+    test('counts the stored `_id` of a subdocument as data', async () => {
       const Part = new GraphQLObjectType({
         name: 'MongoIdsAbsentPart', fields: { id: { type: GraphQLID }, name: { type: new GraphQLNonNull(GraphQLString) } },
       });
@@ -461,16 +461,18 @@ describe('MongoDB embedded null hydration', () => {
       }));
       const runtime = createRuntime(createMongoAdapter());
       runtime.preventCreatingCollection(true);
-      // An entity also embedded in Root, so its generated resolver reads `id` from `_id`.
-      runtime.connect(null, Part, 'mongoIdsAbsentPart', 'mongoIdsAbsentParts');
+      // An embedded value (#207): it returns its declared `id`, which Mongoose's id virtual supplies on a
+      // hydrated subdocument; the stored `_id` alone still counts as data on a plain object.
+      runtime.addNoEndpointType(Part);
       runtime.connect(Model, Root, 'mongoIdsAbsentRoot', 'mongoIdsAbsentRoots');
       runtime.createSchema();
       const partId = new mongoose.Types.ObjectId();
 
       const result = await readHydratedAndPlain(Model, Root, [{ part: { _id: partId } }], 'part { id }');
 
-      const expected = [{ part: { id: partId.toHexString() } }];
-      expect(result).toEqual({ data: { hydrated: expected, plain: expected } });
+      expect(result).toEqual({
+        data: { hydrated: [{ part: { id: partId.toHexString() } }], plain: [{ part: { id: null } }] },
+      });
     });
 
     test('keeps hydrated objects whose required member a getter, a virtual, a method or an alias supplies, as 3.5.8 did', async () => {

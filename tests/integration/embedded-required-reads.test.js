@@ -337,24 +337,12 @@ describe.skipIf(!mongoUri)('MongoDB reads of supplied-model embedded objects by 
       secured: { secret, code: String, visible: String },
       sub: new mongoose.Schema({ secret, code: String, visible: String }, { _id: false }),
     }), 'DataStoredShop');
-    // An entity that a supplied model also embeds as a subdocument with its own `_id`.
-    const Part = new GraphQLObjectType({
-      name: 'DataStoredPart', fields: { id: { type: GraphQLID }, name: { type: new GraphQLNonNull(GraphQLString) } },
-    });
-    const Root = new GraphQLObjectType({
-      name: 'DataStoredRoot', fields: { id: { type: GraphQLID }, name: { type: GraphQLString }, part: embedded(Part) },
-    });
-    models.Root = mongoose.model('DataStoredRoot', new mongoose.Schema({
-      name: String, part: new mongoose.Schema({ name: String }),
-    }), 'DataStoredRoot');
 
     const runtime = createRuntime(createMongoAdapter());
     runtime.preventCreatingCollection(true);
     runtime.addNoEndpointType(Details);
     runtime.addNoEndpointType(Secured);
     runtime.connect(models.Shop, Shop, 'dataStoredShop', 'dataStoredShops');
-    runtime.connect(null, Part, 'dataStoredPart', 'dataStoredParts');
-    runtime.connect(models.Root, Root, 'dataStoredRoot', 'dataStoredRoots');
     schema = runtime.createSchema();
     for (const { model } of runtime.getRegistrations()) if (model) await model.createCollection();
   }, 30000);
@@ -397,17 +385,6 @@ describe.skipIf(!mongoUri)('MongoDB reads of supplied-model embedded objects by 
     // unread, as 3.5.8 did; list reads, which return the stored data, read them as null (#157).
     expect(emptyReads).toEqual([keptRead, { secured: null, sub: null }]);
     expect(getterCalls).toEqual([]);
-  });
-
-  test('keeps an embedded entity whose only stored data is its `_id`', async () => {
-    const partId = new mongoose.Types.ObjectId();
-    const { insertedId } = await models.Root.collection.insertOne({ name: 'r', part: { _id: partId } });
-
-    const reads = await readBoth('dataStoredRoot', insertedId.toHexString(), 'part { id }');
-
-    // The generated resolver of the entity reads `_id`, on list and by-ID reads alike.
-    const expected = { part: { id: partId.toHexString() } };
-    expect(reads).toEqual([expected, expected]);
   });
 });
 

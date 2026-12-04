@@ -190,7 +190,7 @@ describe('joined find scopes on fields named like query arguments', () => {
         secret: { type: SecretType, extensions: { relation: { embedded: false, connectionField: 'secret' } } },
       }),
     });
-    runtime.addNoEndpointType(SecretType);
+    runtime.connect(null, SecretType, 'scopeJoinSecret', 'scopeJoinSecrets');
     runtime.connect(null, HolderType, 'scopeJoinHolder', 'scopeJoinHolders');
     const schema = runtime.createSchema();
     const run = (secretScope) => graphql({

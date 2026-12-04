@@ -107,10 +107,10 @@ describe('AND/OR Filter Support', () => {
   beforeAll(() => {
     simfinity.preventCreatingCollection(true);
 
-    simfinity.addNoEndpointType(GenreType);
-    simfinity.addNoEndpointType(AuthorType);
-    simfinity.addNoEndpointType(EpisodeType);
-    simfinity.addNoEndpointType(SeasonType);
+    simfinity.connect(null, GenreType, 'filtergenre', 'filtergenres');
+    simfinity.connect(null, AuthorType, 'filterauthor', 'filterauthors');
+    simfinity.connect(null, EpisodeType, 'filterepisode', 'filterepisodes');
+    simfinity.connect(null, SeasonType, 'filterseason', 'filterseasons');
 
     simfinity.connect(
       null,
@@ -435,10 +435,9 @@ describe('AND/OR Filter Support', () => {
   });
 
   describe('buildQuery - Relationship Filters in AND/OR', () => {
-    // Note: Relationship pipeline tests (with $lookup) require models which need
-    // a real MongoDB connection. With preventCreatingCollection(true), models for
-    // addNoEndpointType types are null, so we test the structural/schema aspects
-    // and validate that buildFilterGroupMatch correctly identifies relation fields.
+    // Note: Relationship pipeline tests (with $lookup) require a real MongoDB connection, so we
+    // test the structural/schema aspects and validate that buildFilterGroupMatch correctly
+    // identifies relation fields.
 
     it('should accept relation fields with path in conditions', () => {
       const queryType = schema.getQueryType();

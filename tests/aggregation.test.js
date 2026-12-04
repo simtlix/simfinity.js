@@ -51,7 +51,7 @@ describe('Aggregation Queries', () => {
     // Prevent collection creation to avoid database connection issues
     simfinity.preventCreatingCollection(true);
 
-    simfinity.addNoEndpointType(CategoryType);
+    simfinity.connect(null, CategoryType, 'aggcategory', 'aggcategories');
     
     simfinity.connect(
       null,

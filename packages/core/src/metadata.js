@@ -5,7 +5,7 @@ import SimfinityError from './errors/simfinity.error.js';
 import {
   assertVirtualConnection, assertVirtualDeclaration, assertVirtualIndexes, assertVirtualStateField,
 } from './virtual-fields.js';
-import { assertPlainConnectionField } from './relation-storage.js';
+import { assertPlainConnectionField, embeddedValueRelationError } from './relation-storage.js';
 import {
   isProtectedType, isVersionField, recordVersionFieldMisuse, versionConnectionCollision, versionEmbeddedMisuse,
   versionFieldCollision,
@@ -79,7 +79,9 @@ const versionDescription = () => ({
  * embedded type, and their result types are neither described nor required to declare a relation.
  * An entity that declares optimistic concurrency (`extensions.concurrency`), or already carries its
  * injected field, ends with the version field. A field that would collide with it, any other field
- * typed RecordVersion, and a protected type used as an embedded value throw INVALID_MODEL.
+ * typed RecordVersion, and a protected type used as an embedded value throw INVALID_MODEL. So do a
+ * non-embedded relation whose target is registered with `endpoint: false` and an embedded field whose
+ * type is registered with `endpoint: true`, as in createSchema() (#207).
  */
 export const describeModels = (registrations) => {
   if (!Array.isArray(registrations)) invalid('registrations must be an array');
@@ -99,6 +101,7 @@ export const describeModels = (registrations) => {
     }
   };
   for (const registration of registrations) registerType(registration.gqltype);
+  const registered = new Map(registrations.map((registration) => [registration.gqltype, registration]));
   for (const registration of registrations) assertVirtualStateField(registration.gqltype, registration.stateMachine);
   for (const registration of registrations) if (registration.endpoint !== false) addEntity(registration.gqltype);
 
@@ -128,6 +131,12 @@ export const describeModels = (registrations) => {
       if (!isObjectType(named)) invalid(`Unsupported field type at ${path}.${field.name}`);
       const relation = extensions.relation;
       if (!relation) invalid(`${path}.${field.name} requires extensions.relation`);
+      // Only a registration that states its kind, as connect() (true) or addNoEndpointType() (false), takes
+      // part; one without a boolean endpoint keeps describing its type as an entity wherever it is used.
+      const target = registered.get(named);
+      const error = typeof target?.endpoint === 'boolean' && embeddedValueRelationError(`${type.name}.${field.name}`,
+        named.name, !!relation.embedded, target.endpoint);
+      if (error) throw error;
       assertVirtualConnection(type, field.name, field);
       if (relation.embedded) {
         return {

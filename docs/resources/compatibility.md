@@ -11,6 +11,21 @@ import library from '../../package.json';
 
 This documentation covers Simfinity.js **{{ library.version }}**, for **MongoDB and PostgreSQL**. All seven packages, including the JavaScript client, are versioned together (see the [client guide](../guide/client)).
 
+## Upgrade to 3.19.4
+
+Version 3.19.4 fixes [#207](https://github.com/simtlix/simfinity.js/issues/207) and applies one rule on every backend: a type registered with `addNoEndpointType()` is an embedded value, and a type that a relation references is an entity registered with `connect()`. See [embedded values and entities](../guide/relationships#embedded-values-and-entities).
+
+- No `addNoEndpointType()` type gets a model any more, including an embedded value with references of its own, such as `Phone.owner`. Its references are still stored inside the record that embeds it and resolve through the target's model. On MongoDB nothing is compiled on the global `mongoose` instance for it. Custom mutations take their owned session from the connection of the supplied models, two runtimes in one process can register it, and opening the default connection creates no collection or index for it. The MongoDB adapter still validates its storage, so an embedded cycle or an unstorable reference fails as before. `getModel()` for it returns `null` on MongoDB and PostgreSQL; on PostgreSQL it had no table before either.
+- `createSchema()` throws `INVALID_MODEL` (400) before it prepares any storage for a reference or referenced collection whose target is registered with `addNoEndpointType()`, including a reference between two such types: `Person.address references Address, which is registered with addNoEndpointType(); register Address with connect(), or embed it`. Earlier versions gave the target a generated model on the global `mongoose` instance, whose reads failed when the application's models used their own connection, and a table on PostgreSQL.
+- `createSchema()` also throws `INVALID_MODEL` (400) for an embedded object or list whose type is registered with `connect()`: `Machine.part embeds Part, which is registered with connect(); embed a type registered with addNoEndpointType(), or make Machine.part a reference`. The backend-specific `id` that embedded copies of entity types returned no longer applies.
+- `describeModels()`, and with it PostgreSQL `describeDatabase(registrations)`, reject the same two cases with the same messages when the target's registration sets `endpoint` to `false` or `true`. A registration without a boolean `endpoint` is still described as an entity wherever it is used.
+
+To migrate a referenced `addNoEndpointType()` type, register it with `connect()` instead. To keep it without root queries and mutations, leave it out of the `createSchema()` allowlists, which then name every root type, for example `createSchema([PersonType], [PersonType])`. On MongoDB, pass the application's model to `connect()` to keep the type on the application's connection. The type keeps its collection or table name and its stored data, so no database migration is needed.
+
+For an embedded `connect()` type, register it with `addNoEndpointType()` when nothing references it and it needs no root fields. When it is also an entity, declare a separate value type for the embedded copy with the same stored fields.
+
+The optional ESLint plugin 0.6.0 reports both cases in `valid-model-schema`. No public type or export changes.
+
 ## Upgrade to 3.19.3
 
 Version 3.19.3 fixes [#201](https://github.com/simtlix/simfinity.js/issues/201). A type registered with `addNoEndpointType()` whose relation fields are all embedded no longer gets a generated model. On MongoDB, nothing is compiled on the global `mongoose` instance for it and no collection or index is created, so an application whose models live on their own connection gets no model on the default connection, and two runtimes in one process can register the same embedded container type. Its documents are still read and written through the models of the types that embed it, and the MongoDB adapter still validates its storage: an embedded cycle or an unstorable field fails as before.

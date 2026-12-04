@@ -685,7 +685,7 @@ describe('createRuntime', () => {
     const runtime = createRuntime(createMemoryAdapter());
     const { EmbeddedType, ChildType, ParentType } = createWrappedListFixture();
     runtime.addNoEndpointType(EmbeddedType);
-    runtime.addNoEndpointType(ChildType);
+    runtime.connect(null, ChildType, 'runtimeWrappedChild', 'runtimeWrappedChildren');
     runtime.connect(null, ParentType, 'runtimeWrappedParent', 'runtimeWrappedParents');
 
     const sdl = printSchema(runtime.createSchema());
@@ -709,7 +709,7 @@ describe('createRuntime', () => {
     const runtime = createRuntime(adapter);
     const { EmbeddedType, ChildType, ParentType } = createWrappedListFixture();
     runtime.addNoEndpointType(EmbeddedType);
-    runtime.addNoEndpointType(ChildType);
+    runtime.connect(null, ChildType, 'runtimeWrappedChild', 'runtimeWrappedChildren');
     runtime.connect(null, ParentType, 'runtimeWrappedParent', 'runtimeWrappedParents');
     const schema = runtime.createSchema();
 
@@ -1572,13 +1572,13 @@ describe('entity id resolution', () => {
 
   const register = (runtime, types, prefix) => {
     runtime.connect(null, types.Person, `${prefix}person`, `${prefix}persons`);
-    runtime.addNoEndpointType(types.Label);
+    runtime.connect(null, types.Label, `${prefix}label`, `${prefix}labels`);
     runtime.addNoEndpointType(types.Tag);
     runtime.connect(null, types.Serie, `${prefix}serie`, `${prefix}series`);
     runtime.connect(null, types.Episode, `${prefix}episode`, `${prefix}episodes`);
   };
 
-  test('resolves id for referenced no-endpoint types and types left out of the query allowlist', async () => {
+  test('resolves id for referenced entities left out of the query allowlist', async () => {
     const adapter = createKeyedAdapter();
     const runtime = createRuntime(adapter);
     const types = createSerieTypes('IdEntity');
@@ -2360,11 +2360,11 @@ describe('fields named like generated query arguments', () => {
           sort: { type: Parent, extensions: { relation: { embedded: false, connectionField: 'sort' } } },
         }),
       });
-      if (endpoint) runtime.connect(null, Child, `${prefix}child`, `${prefix}children`);
-      else runtime.addNoEndpointType(Child);
+      // A referenced child is an entity (#207); without a list endpoint, the query allowlist leaves it out.
+      runtime.connect(null, Child, `${prefix}child`, `${prefix}children`);
       runtime.connect(null, Parent, `${prefix}parent`, `${prefix}parents`);
 
-      runtime.createSchema();
+      runtime.createSchema(endpoint ? undefined : [Parent]);
 
       const args = Object.fromEntries(Parent.getFields().children.args.map((arg) => [arg.name, String(arg.type)]));
       expect(args).toEqual({
@@ -2434,7 +2434,7 @@ describe('joined scope control arguments', () => {
         secret: { type: Secret, extensions: { relation: { embedded: false, connectionField: 'secretId' } } },
       },
     });
-    runtime.addNoEndpointType(Secret);
+    runtime.connect(null, Secret, 'joinedControlSecret', 'joinedControlSecrets');
     runtime.connect(null, Holder, 'joinedControlHolder', 'joinedControlHolders');
     const schema = runtime.createSchema();
     const run = () => graphql({
@@ -3117,31 +3117,28 @@ describe('embedded value hook', () => {
       });
     });
 
-    test('counts a stored `_id` as the `id` that the object holds', async () => {
-      // Part is an entity, so its generated resolver reads `_id`; Mongoose's id virtual renders a
-      // hydrated subdocument's `_id` as `id` whatever its type, so Keyed counts it too.
-      const Part = new GraphQLObjectType({
-        name: 'NoDataIdentityPart', fields: { id: { type: GraphQLID }, name: { type: new GraphQLNonNull(GraphQLString) } },
-      });
+    test('counts a stored `_id` as data of the object', async () => {
+      // Mongoose's id virtual renders a hydrated subdocument's `_id` as `id` whatever its type, so an
+      // object that stores only `_id` holds data; an embedded value returns its declared `id`.
       const Keyed = new GraphQLObjectType({
         name: 'NoDataIdentityKeyed', fields: { id: { type: GraphQLID }, name: { type: new GraphQLNonNull(GraphQLString) } },
       });
       const Shop = new GraphQLObjectType({
         name: 'NoDataIdentityShop',
         fields: {
-          id: { type: GraphQLID }, name: { type: GraphQLString }, part: embedded(Part), keyed: embedded(Keyed),
+          id: { type: GraphQLID }, name: { type: GraphQLString }, keyed: embedded(Keyed),
         },
       });
       const fixture = await setup(createHookAdapter(), 'noDataIdentity', [
-        { _id: '1', part: { _id: 'p1' }, keyed: { _id: 'k1' } },
-        { _id: '2', part: {}, keyed: {} },
-      ], { entities: [Part], embeddedTypes: [Keyed], Shop });
+        { _id: '1', keyed: { _id: 'k1' } },
+        { _id: '2', keyed: {} },
+      ], { embeddedTypes: [Keyed], Shop });
 
-      const results = await readBoth(fixture, 'part { id } keyed { id }');
+      const results = await readBoth(fixture, 'keyed { id }');
 
       const expected = [
-        { id: '1', part: { id: 'p1' }, keyed: { id: null } },
-        { id: '2', part: null, keyed: null },
+        { id: '1', keyed: { id: null } },
+        { id: '2', keyed: null },
       ];
       expect(results).toEqual([
         { data: { noDataIdentitys: expected } },

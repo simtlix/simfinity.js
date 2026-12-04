@@ -36,7 +36,7 @@ const Book = new GraphQLObjectType({ name: 'Book', fields: {
   } : {}),
   computed: { type: GraphQLString, extensions: { virtual: { mcp: 'select' } }, resolve: () => 'value' },
 } });
-api.addNoEndpointType(Value); if (mode.includes('permissive')) api.addNoEndpointType(Chapter); api.connect(null, Book, 'book', 'books');
+api.addNoEndpointType(Value); if (mode.includes('permissive')) api.connect(null, Chapter, 'chapter', 'chapters'); api.connect(null, Book, 'book', 'books');
 api.registerCustomQuery('choices', 'Choices', null, new GraphQLList(Choice), () => []);
 const schema = api.createSchema();
 const sdl = printSchema(schema); const introspection = introspectionFromSchema(schema);

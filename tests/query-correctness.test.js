@@ -23,7 +23,6 @@ const bookType = new GraphQLObjectType({
     author: { type: authorType, extensions: { relation: { connectionField: 'authorId' } } },
     line: { type: lineType, extensions: { relation: { embedded: true } } },
     lines: { type: new GraphQLList(lineType), extensions: { relation: { embedded: true } } },
-    coauthors: { type: new GraphQLList(authorType), extensions: { relation: { embedded: true } } },
   },
 });
 const stringIdType = new GraphQLObjectType({
@@ -140,16 +139,6 @@ describe('query correctness', () => {
       lines: { terms: [{ path: 'id', operator: 'NE', value: oid }] },
     }, bookType));
     expect(result).toEqual({ 'line.id': new mongoose.Types.ObjectId(oid), 'lines.id': { $ne: new mongoose.Types.ObjectId(oid) } });
-  });
-
-  it('keeps the stored subdocument _id for an entity type embedded as a list', async () => {
-    // Entity ids read `_id` first, and generated embedded list items store one beside the declared `id`.
-    const pipeline = await simfinity.buildQuery({
-      coauthors: { terms: [{ path: 'id', value: oid }] },
-      sort: { terms: [{ field: 'coauthors.id', order: 'ASC' }] },
-    }, bookType);
-    expect(match(pipeline)).toEqual({ 'coauthors._id': new mongoose.Types.ObjectId(oid) });
-    expect(pipeline.find((stage) => stage.$sort)).toEqual({ $sort: { 'coauthors._id': 1 } });
   });
 
   it.each([12, 0, 'aaaaaaaaaaaa', 'invalid'])('rejects %j for a GraphQLID field without a schema path instead of minting an ObjectId', async (value) => {

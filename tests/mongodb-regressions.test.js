@@ -93,7 +93,7 @@ describe('MongoDB compatibility regressions', () => {
       }),
     });
 
-    simfinity.addNoEndpointType(AuthorType);
+    simfinity.connect(null, AuthorType, 'mongofallbackauthor', 'mongofallbackauthors');
     simfinity.connect(null, BookType, 'mongofallbackbook', 'mongofallbackbooks');
     const schema = simfinity.createSchema();
     const BookModel = simfinity.getModel(BookType);
@@ -144,7 +144,7 @@ describe('MongoDB compatibility regressions', () => {
       }),
     });
 
-    simfinity.addNoEndpointType(AuthorType);
+    simfinity.connect(null, AuthorType, 'mongoclearauthor', 'mongoclearauthors');
     simfinity.connect(null, BookType, 'mongoclearbook', 'mongoclearbooks');
     const schema = simfinity.createSchema();
     const BookModel = simfinity.getModel(BookType);
@@ -171,7 +171,7 @@ describe('MongoDB compatibility regressions', () => {
     expect(capturedUpdate.$unset).toEqual({ author_id: '' });
   });
 
-  test('creates a model for a scalar-only no-endpoint type referenced by an endpoint', () => {
+  test('rejects a reference to a no-endpoint type before creating any model (#207)', () => {
     const LabelType = new GraphQLObjectType({
       name: 'MongoReferencedLabel',
       fields: () => ({
@@ -190,11 +190,18 @@ describe('MongoDB compatibility regressions', () => {
       }),
     });
 
-    simfinity.addNoEndpointType(LabelType);
-    simfinity.connect(null, ItemType, 'mongolabelleditem', 'mongolabelleditems');
-    simfinity.createSchema();
+    // An isolated runtime, so the rejected registrations do not reach the shared one.
+    const runtime = createIsolatedRuntime(() => simfinity.createMongoAdapter());
+    runtime.addNoEndpointType(LabelType);
+    runtime.connect(null, ItemType, 'mongolabelleditem', 'mongolabelleditems');
 
-    expect(simfinity.getModel(LabelType)).not.toBeNull();
+    expect(() => runtime.createSchema()).toThrow(expect.objectContaining({
+      extensions: expect.objectContaining({ code: 'INVALID_MODEL', status: 400 }),
+      message: 'MongoLabelledItem.label references MongoReferencedLabel, which is registered with addNoEndpointType(); '
+        + 'register MongoReferencedLabel with connect(), or embed it',
+    }));
+    expect(mongoose.modelNames()).not.toContain('MongoReferencedLabel');
+    expect(mongoose.modelNames()).not.toContain('MongoLabelledItem');
   });
 
   test('does not unset a parent scalar when an inverse collection is cleared', async () => {

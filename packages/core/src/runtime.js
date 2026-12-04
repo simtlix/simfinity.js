@@ -35,7 +35,8 @@ import { relationFieldOwners } from './relation-owners.js';
 import { discardThenable, isThenable } from './auth/thenable.js';
 import { authorizeOperation } from './auth/operation-entries.js';
 import {
-  assertPlainConnectionField, getFieldStorageName, getListShape, isVirtualField, markStoredIdentity, normalizeConnectionField,
+  assertPlainConnectionField, embeddedValueRelationError, getFieldStorageName, getListShape, isVirtualField, markStoredIdentity,
+  normalizeConnectionField,
 } from './relation-storage.js';
 import {
   assertVirtualConnection, assertVirtualDeclaration, assertVirtualIndexes, assertVirtualStateField, virtualConflicts,
@@ -3645,22 +3646,37 @@ const buildRootQuery = (name, includedTypes, aggregationResultType = QLTypeAggre
   return new GraphQLObjectType(rootQueryArgs);
 };
 
-// Returns the registrations that a non-embedded relation of a registered type targets.
-const markReferencedTypesForModelGeneration = () => {
-  const referenced = new Set();
+// Calls visit(typeInfo, field, relation, relatedTypeInfo) for every relation field of a registered type
+// whose target is registered.
+const forEachRegisteredRelation = (visit) => {
   Object.values(typesDict.types).forEach((typeInfo) => {
     Object.values(typeInfo.gqltype.getFields()).forEach((fieldEntry) => {
       const relation = fieldEntry.extensions?.relation;
-      if (!relation || relation.embedded) return;
-
-      const relatedType = unwrapListAndNonNull(fieldEntry.type);
-      const relatedTypeInfo = typesDict.types[relatedType.name];
-      if (!relatedTypeInfo) return;
-      referenced.add(relatedTypeInfo);
-      if (!relatedTypeInfo.endpoint) relatedTypeInfo.needsModel = true;
+      if (!relation) return;
+      const relatedTypeInfo = typesDict.types[unwrapListAndNonNull(fieldEntry.type).name];
+      if (relatedTypeInfo) visit(typeInfo, fieldEntry, relation, relatedTypeInfo);
     });
   });
+};
+
+// Returns the registrations that a non-embedded relation of a registered type targets.
+const collectReferencedTypes = () => {
+  const referenced = new Set();
+  forEachRegisteredRelation((typeInfo, fieldEntry, relation, relatedTypeInfo) => {
+    if (!relation.embedded) referenced.add(relatedTypeInfo);
+  });
   return referenced;
+};
+
+// A type registered with addNoEndpointType() is a value stored inside the type that embeds it (#207): it
+// may reference entities, but no non-embedded relation, single or collection, may target it. A type
+// registered with connect() is an entity, never an embedded value.
+const assertEmbeddedValueRelations = () => {
+  forEachRegisteredRelation((typeInfo, fieldEntry, relation, relatedTypeInfo) => {
+    const error = embeddedValueRelationError(`${typeInfo.gqltype.name}.${fieldEntry.name}`,
+      relatedTypeInfo.gqltype.name, !!relation.embedded, !!relatedTypeInfo.endpoint);
+    if (error) throw error;
+  });
 };
 
 // Entity records keep their identity in `_id`; MongoDB records have no `id` value, while the SQL
@@ -4569,12 +4585,13 @@ const createSchema = (includedQueryTypes, includedMutationTypes, includedCustomM
   const applicationTypes = includedApplicationTypes(includedQueryTypes, includedMutationTypes,
     includedCustomMutations, includedCustomQueries);
   assertFieldMetadataNamesFree(applicationTypes);
-  const referencedTypes = markReferencedTypesForModelGeneration();
+  const referencedTypes = collectReferencedTypes();
   // Entities, which keep their own stored identity: connect() types and relation targets.
   Object.values(typesDict.types).forEach((typeInfo) => {
     typeInfo.storedIdentity = typeInfo.endpoint === true || referencedTypes.has(typeInfo);
   });
   const { protectedTypes, reserveVersionNames } = assertConcurrencyDeclarations(applicationTypes);
+  assertEmbeddedValueRelations();
   if (adapter.prepare) {
     adapter.prepare(getRegistrations(), { createCollection: !preventCollectionCreation });
   }
@@ -4588,8 +4605,6 @@ const createSchema = (includedQueryTypes, includedMutationTypes, includedCustomM
         typeInfo.model = adapter.createModel(typeInfo.gqltype, typeInfo.onModelCreated, {
           createCollection: !preventCollectionCreation,
         });
-      } else if (typeInfo.needsModel) {
-        typeInfo.model = adapter.createModel(typeInfo.gqltype, null, { createCollection: false });
       }
       const { model } = typeInfo;
       if (model !== null && (typeof model === 'object' || typeof model === 'function')) generatedModels.add(model);
@@ -4902,24 +4917,11 @@ const connect = (model, gqltype, simpleEntityEndpointName,
 
 const addNoEndpointType = (gqltype) => {
   assertNotBoundElsewhere(gqltype);
-  const fields = gqltype.getFields();
-  // Embedded values are stored inside the documents of the types that embed them and are read and
-  // written through those types' models, so a type whose relations are all embedded gets no model
-  // of its own (#201). A target of a non-embedded relation still gets one when the schema is created.
-  let needsModel = false;
-  for (const fieldEntry of Object.values(fields)) {
-    const relation = fieldEntry.extensions?.relation;
-    if (relation && !relation.embedded
-      && (fieldEntry.type instanceof GraphQLObjectType
-        || getListShape(fieldEntry.type)
-        || (fieldEntry.type instanceof GraphQLNonNull && fieldEntry.type.ofType instanceof GraphQLObjectType))) {
-      needsModel = true;
-      break;
-    }
-  }
-
+  // An embedded value is stored inside the documents or rows of the types that embed it and is read and
+  // written through their models, so it never gets a model of its own (#201, #207), even when it
+  // references entities. createSchema() rejects a non-embedded relation that targets it.
   const registration = {
-    gqltype, endpoint: false, model: null, needsModel,
+    gqltype, endpoint: false, model: null,
   };
   validateScope(gqltype);
   concurrencyDeclared(gqltype);

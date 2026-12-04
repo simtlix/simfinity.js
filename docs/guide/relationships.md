@@ -22,6 +22,33 @@ Examples use the selected runtime from [database setup](./databases#runtime-setu
 
 An embedded object belongs to its parent record. A referenced type can have its own storage model, endpoints, and lifecycle.
 
+### Embedded values and entities
+
+Every object type that a relation reaches is either an embedded value or an entity, never both:
+
+- An **embedded value** is registered with `addNoEndpointType()`. It is stored inside the record of the type that embeds it and gets no model, collection or table of its own, so `getModel()` returns `null` for it. It can reference entities; the reference is stored inside the embedded value and resolves through the entity's model.
+- An **entity** is registered with `connect()` and has its own storage and identity. Every reference and referenced collection targets an entity. To give an entity no root fields, leave it out of the `createSchema()` allowlists.
+
+```javascript
+const Phone = new GraphQLObjectType({
+  name: 'Phone',
+  fields: {
+    number: { type: GraphQLString },
+    // A reference stored inside the embedded value.
+    owner: { type: OwnerType, extensions: { relation: { connectionField: 'ownerId' } } },
+  },
+});
+
+simfinity.addNoEndpointType(Phone);                           // embedded value
+simfinity.connect(null, OwnerType, 'owner', 'owners');        // entity
+simfinity.connect(null, PersonType, 'person', 'people');      // PersonType.phones embeds [Phone]
+```
+
+`createSchema()` rejects the mixes with `INVALID_MODEL` (400), on every backend and before any storage is prepared:
+
+- a reference or a referenced collection whose target is registered with `addNoEndpointType()`, including a reference between embedded values: `Person.address references Address, which is registered with addNoEndpointType(); register Address with connect(), or embed it`;
+- an embedded object or list whose type is registered with `connect()`: `Machine.part embeds Part, which is registered with connect(); embed a type registered with addNoEndpointType(), or make Machine.part a reference`.
+
 ## Embedded objects
 
 A director profile can be stored directly in a serie. Register the supporting type without endpoints:
@@ -80,7 +107,7 @@ Both outer and item `GraphQLNonNull` wrappers are supported. An embedded `[Direc
 
 Omitting an optional embedded object whose type, or an embedded type inside it, has a list member stores it with empty lists on both backends. When the type also has a required member that is not a list, PostgreSQL rejects the create with `REQUIRED_VALUE`. MongoDB stores the object, and reads it as `null` unless that member is `id`, `readOnly`, an interface or union member or one with your own resolver; see [MongoDB embedded objects in hydrated documents](./mutations#update-selected-fields).
 
-Embedded types cannot contain themselves, directly or through other embedded types (`A.b: B` and `B.a: A`), as objects or lists. `createSchema()` fails with `INVALID_MODEL` (`Embedded cycle at …`), even when a field of the cycle is `readOnly`, on PostgreSQL, with MongoDB's `referentialIntegrity: 'transactional'`, and in default MongoDB mode when Simfinity generates a model whose embedded fields reach the cycle or a type of the cycle is registered with `addNoEndpointType()`, which is checked without compiling a model for it. In default MongoDB mode, a cycle that only supplied models reach is not checked: it fails with `INPUT_TYPE_UNRESOLVED`, or works when a field of the cycle is `readOnly`. Use a reference or a referenced collection for recursive structures.
+Embedded types cannot contain themselves, directly or through other embedded types (`A.b: B` and `B.a: A`), as objects or lists. `createSchema()` fails with `INVALID_MODEL` (`Embedded cycle at …`) on PostgreSQL and in both MongoDB modes, even when a field of the cycle is `readOnly`. On MongoDB, the embedded types registered with `addNoEndpointType()` are checked without compiling a model for them. Use a reference or a referenced collection, whose items are entities, for recursive structures.
 
 An embedded type without writable fields, such as one whose fields are all `readOnly`, has no generated input, so generated mutations cannot set the fields that embed it; see [what gets generated](./schema#what-gets-generated).
 

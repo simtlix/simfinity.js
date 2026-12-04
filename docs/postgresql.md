@@ -27,7 +27,7 @@ All five packages are versioned together at version `3.14.0` with exact internal
 
 ## Executable example
 
-Run this from a new file in the extracted `postgres` starter folder after `npm install`. Set `DATABASE_URL` to a development PostgreSQL instance. Register every object type used by generated GraphQL inputs and relations. `AuthorType` has a model even though it is registered without a root endpoint.
+Run this from a new file in the extracted `postgres` starter folder after `npm install`. Set `DATABASE_URL` to a development PostgreSQL instance. Register every object type used by generated GraphQL inputs and relations. `AuthorType` is an entity because `Book.author` references it; leaving it out of the `createSchema()` allowlists gives it no root endpoint, and it still has a model.
 
 ```javascript
 import pg from 'pg';
@@ -58,9 +58,9 @@ const BookType = new GraphQLObjectType({
 });
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 const simfinity = createPostgres({ pool, schema: 'library' });
-simfinity.addNoEndpointType(AuthorType);
+simfinity.connect(null, AuthorType, 'author', 'authors');
 simfinity.connect(null, BookType, 'book', 'books');
-const schema = simfinity.createSchema();
+const schema = simfinity.createSchema([BookType], [BookType]);
 
 console.log(compileDatabaseSchema(simfinity.describeDatabase()).join(';\n'));
 try {
@@ -208,7 +208,7 @@ Startup validation describes the catalog at that time. It is not continuous moni
 
 The release is verified against real databases and standalone package consumers. The test names in the [compatibility ledger](compatibility.md) refer to suites in the repository. Run `npm test` and `npm run test:packages`; use disposable database URIs for integration suites.
 
-The shared fixture covers Serie/Season/Episode, Star/Assignment, embedded directors and reference-bearing credits, no-endpoint labels, inverse scalar IDs, scopes, hooks and validators. Tests compare actual GraphQL schemas/results across both databases and check PostgreSQL constraints directly, alongside custom mutations, retries, concurrency, state guards and rollback. Release verification covers PostgreSQL 15, 16, and 18 with MongoDB 7/8 replica sets and separate databases for upstream MongoDB regressions.
+The shared fixture covers Serie/Season/Episode, Star/Assignment, embedded directors and reference-bearing credits, labels, inverse scalar IDs, scopes, hooks and validators. Tests compare actual GraphQL schemas/results across both databases and check PostgreSQL constraints directly, alongside custom mutations, retries, concurrency, state guards and rollback. Release verification covers PostgreSQL 15, 16, and 18 with MongoDB 7/8 replica sets and separate databases for upstream MongoDB regressions.
 
 Existing schemas generated before these constraints or presence columns require an explicit migration where their table/check layouts differ; initialization does not alter columns or replace checks. Generated ordering/date helpers are also catalog-checked for drift.
 
