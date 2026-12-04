@@ -1,6 +1,6 @@
 {
   "name": "@simtlix/simfinity-js-client",
-  "version": "3.19.3",
+  "version": "3.19.4",
   "description": "Introspection-driven GraphQL client for simfinity-js APIs",
   "type": "module",
   "main": "./src/SimfinityClient.js",
