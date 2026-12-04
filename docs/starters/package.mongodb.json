@@ -10,12 +10,12 @@
     "mcp": "node mcp.js"
   },
   "dependencies": {
-    "@simtlix/simfinity-core": "3.19.3",
-    "@simtlix/simfinity-js": "3.19.3",
-    "@simtlix/simfinity-mcp": "3.19.3",
+    "@simtlix/simfinity-core": "3.19.4",
+    "@simtlix/simfinity-js": "3.19.4",
+    "@simtlix/simfinity-mcp": "3.19.4",
     "graphql": "^16.11.0",
     "graphql-yoga": "^5.0.0",
-    "mongoose": "^8.24.2"
+    "mongoose": "^8.24.10"
   },
   "overrides": {
     "@graphql-tools/utils": "^12.0.1"
