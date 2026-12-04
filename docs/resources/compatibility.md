@@ -26,6 +26,8 @@ For an embedded `connect()` type, register it with `addNoEndpointType()` when no
 
 The optional ESLint plugin 0.6.0 reports both cases in `valid-model-schema`. No public type or export changes.
 
+The MongoDB facade's `mongoose` peer rises from `^8.24.2` to `^8.24.10`, which fixes a `sanitizeFilter` bypass through MongoDB internal query operators ([GHSA-25v4-hrwm-qj9f](https://github.com/advisories/GHSA-25v4-hrwm-qj9f)) and a `sanitizeProjection` bypass ([GHSA-xfcm-rmv3-crmq](https://github.com/advisories/GHSA-xfcm-rmv3-crmq)). Simfinity relies on `sanitizeFilter`, so update Mongoose and the application's lockfile, then run `npm audit`.
+
 ## Upgrade to 3.19.3
 
 Version 3.19.3 fixes [#201](https://github.com/simtlix/simfinity.js/issues/201). A type registered with `addNoEndpointType()` whose relation fields are all embedded no longer gets a generated model. On MongoDB, nothing is compiled on the global `mongoose` instance for it and no collection or index is created, so an application whose models live on their own connection gets no model on the default connection, and two runtimes in one process can register the same embedded container type. Its documents are still read and written through the models of the types that embed it, and the MongoDB adapter still validates its storage: an embedded cycle or an unstorable field fails as before.
@@ -67,13 +69,13 @@ Follow [installation and downloads](../guide/databases#install-from-npm) or read
 | --- | --- |
 | Library runtime | Node.js 18.18.0 or newer; use a maintained release for a new application |
 | GraphQL peer | `^16.11.0` |
-| MongoDB facade | Mongoose `^8.24.2`; MongoDB 7 or 8 replica set/sharded cluster for mutations |
+| MongoDB facade | Mongoose `^8.24.10`; MongoDB 7 or 8 replica set/sharded cluster for mutations |
 | PostgreSQL facade | PostgreSQL 15, 16, or 18; `pg` `^8.16.3` |
 | Downloadable starters | Node.js 22.15.0 or newer, npm and the database selected in the corresponding quick start |
 | MCP tool generation | Opt-in `@simtlix/simfinity-mcp`; the SDK is needed for MCP transports |
 | Documentation development | Node.js 22.12.0 or newer |
 
-Mongoose 8.24.2 or later within version 8 is required to exclude the update-casting prototype-pollution vulnerability. Existing applications should update Mongoose and their dependency lockfile, then run `npm audit`; upgrading Simfinity does not refresh every transitive dependency already locked by the application.
+Mongoose 8.24.10 or later within version 8 is required to exclude the update-casting prototype-pollution vulnerability and the `sanitizeFilter` and `sanitizeProjection` bypasses. Existing applications should update Mongoose and their dependency lockfile, then run `npm audit`; upgrading Simfinity does not refresh every transitive dependency already locked by the application.
 
 ## Deprecations
 

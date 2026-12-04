@@ -19,7 +19,7 @@
   "peerDependencies": {
     "@modelcontextprotocol/sdk": "^1.31.0",
     "graphql": "^16.11.0",
-    "mongoose": "^8.24.2"
+    "mongoose": "^8.24.10"
   },
   "peerDependenciesMeta": {
     "@modelcontextprotocol/sdk": {

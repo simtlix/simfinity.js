@@ -113,7 +113,7 @@ For builds and hosting, see the [website maintainer guide](docs/.vitepress/READM
 ## 📦 Installation
 
 ```bash
-npm install @simtlix/simfinity-js graphql@^16.11.0 mongoose@^8.24.2
+npm install @simtlix/simfinity-js graphql@^16.11.0 mongoose@^8.24.10
 ```
 
 **Prerequisites**: Simfinity.js requires `mongoose` and `graphql` as peer dependencies. Keep them within the ranges above so your application and Simfinity share a single Mongoose and GraphQL instance; npm reports an out-of-range version as a peer conflict. The MCP transports need the optional peer `@modelcontextprotocol/sdk@^1.31.0`, which is not installed automatically, and `graphql-middleware` is not a Simfinity dependency.
@@ -173,7 +173,7 @@ Compatibility tests run the same GraphQL schemas and query corpus against both d
 The [complete quick start](docs/guide/getting-started.md) includes MongoDB setup, installation, and working create, read, update, and delete operations. Simfinity uses ES modules and named exports.
 
 ```sh
-npm install @simtlix/simfinity-js graphql@^16.11.0 mongoose@^8.24.2 graphql-yoga@^5
+npm install @simtlix/simfinity-js graphql@^16.11.0 mongoose@^8.24.10 graphql-yoga@^5
 ```
 
 Set `"type": "module"` in your application's `package.json`, then create `server.js`:

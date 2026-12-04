@@ -18,14 +18,14 @@
 ## Install
 
 ```sh
-npm install @simtlix/simfinity-js graphql@^16.11.0 mongoose@^8.24.2
+npm install @simtlix/simfinity-js graphql@^16.11.0 mongoose@^8.24.10
 ```
 
 | Requirement | Version |
 | --- | --- |
 | Node.js | 18.18 or later, ES modules |
 | `graphql` (peer) | `^16.11.0` |
-| `mongoose` (peer) | `^8.24.2` |
+| `mongoose` (peer) | `^8.24.10` |
 | MongoDB | A replica set or sharded cluster, since generated mutations run in transactions |
 | `@modelcontextprotocol/sdk` (optional peer) | `^1.31.0`, only for the MCP transports |
 
