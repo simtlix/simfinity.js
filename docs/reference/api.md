@@ -52,6 +52,8 @@ await adapter.initialize();
 
 `batchedCollections: boolean` (default `false`) and `collectionBatchSize: number` (an integer from 1 to 100, default 5) turn on [batched collection reads](/guide/relationships#batched-collection-reads): aggregate commands of up to `collectionBatchSize` parents each, sent concurrently. Both are fixed at creation. Invalid values throw `INVALID_MONGO_ADAPTER_OPTIONS` (400); unknown option names still throw `INVALID_MONGO_INTEGRITY_CONFIGURATION` (400). The package-root runtime keeps one read per parent.
 
+`selectiveCollectionFrames: boolean` (default `true`; `false` keeps the 3.19.4 correlated frames) and `selectiveFrameLimit: number` (an integer from 1 to 100,000, default 1000) turn on [selective `ANY` reads](/guide/queries#selective-any-on-mongodb): a list or count whose filter requires `ANY` child of one collection of the queried record first reads at most `selectiveFrameLimit` + 1 matching admitted children, and when they fit, filters the parents by the `_id` values they reference instead of probing every parent. Both are fixed at creation; invalid values throw `INVALID_MONGO_ADAPTER_OPTIONS` (400).
+
 ## configureQueryLimits
 
 ```javascript

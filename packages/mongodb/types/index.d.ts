@@ -100,6 +100,23 @@ export interface MongoAdapterOptions {
    * `INVALID_MONGO_ADAPTER_OPTIONS` (400).
    */
   collectionBatchSize?: number | undefined;
+  /**
+   * Selective collection frames; defaults to true. When on, a find or count whose
+   * filter requires ANY child of one stored collection of the queried record (reached through AND
+   * alone, without comparisons, nested quantifiers or a crossed reference) first reads at most
+   * `selectiveFrameLimit` + 1 matching children admitted by the child's find scope. When they fit,
+   * the parents they reference become a leading `_id` membership instead of a correlated `$lookup`
+   * per parent; otherwise, and for child models whose aggregate reads Mongoose would change, the
+   * frame stays. Results are unchanged; `false` keeps the 3.19.4 correlated frames. Fixed at adapter creation; a value other than a boolean
+   * throws `INVALID_MONGO_ADAPTER_OPTIONS` (400).
+   */
+  selectiveCollectionFrames?: boolean | undefined;
+  /**
+   * Matching children that a selective collection frame accepts, an integer from 1 to 100000;
+   * defaults to 1000. Not used with `selectiveCollectionFrames: false`. Fixed at adapter creation;
+   * another value throws `INVALID_MONGO_ADAPTER_OPTIONS` (400).
+   */
+  selectiveFrameLimit?: number | undefined;
 }
 /**
  * In the default 'off' mode, withTransaction(null, callback) without a model, as custom mutations
