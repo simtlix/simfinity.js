@@ -1,6 +1,6 @@
 {
   "name": "simfinity-workspace",
-  "version": "3.19.4",
+  "version": "3.20.0",
   "private": true,
   "description": "Development and release tooling for the Simfinity packages",
   "type": "module",
