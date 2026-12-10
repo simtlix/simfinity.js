@@ -59,7 +59,9 @@ const buildPeople = (prefix, options) => {
 const people = buildPeople('TypeKey');
 const pathsOf = (Model, paths) => Object.fromEntries(paths.map((path) => {
   const schemaType = Model.schema.path(path);
-  return [path, schemaType?.caster?.instance ? `${schemaType.instance}<${schemaType.caster.instance}>` : schemaType?.instance];
+  // Mongoose 9 names an array's item type embeddedSchemaType; Mongoose 8 named it caster.
+  const item = schemaType?.$isMongooseDocumentArray ? null : schemaType?.embeddedSchemaType ?? schemaType?.caster;
+  return [path, item?.instance ? `${schemaType.instance}<${item.instance}>` : schemaType?.instance];
 }));
 const indexesOf = (Model) => Model.schema.indexes().map(([fields]) => fields);
 

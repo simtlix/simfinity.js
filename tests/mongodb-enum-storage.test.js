@@ -78,7 +78,7 @@ const TaskModel = runtime.getModel(Task);
 const WorkflowModel = runtime.getModel(Workflow);
 const LabelModel = runtime.getModel(Label);
 const instanceOf = (Model, path) => Model.schema.path(path)?.instance;
-const itemInstanceOf = (Model, path) => Model.schema.path(path)?.caster?.instance;
+const itemInstanceOf = (Model, path) => (Model.schema.path(path)?.embeddedSchemaType ?? Model.schema.path(path)?.caster)?.instance;
 const match = async (filters, type = Task) => (await adapter.buildQuery(filters, type))
   .find((stage) => stage.$match).$match;
 

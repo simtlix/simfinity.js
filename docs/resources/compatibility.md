@@ -77,13 +77,13 @@ Follow [installation and downloads](../guide/databases#install-from-npm) or read
 | --- | --- |
 | Library runtime | Node.js 18.18.0 or newer; use a maintained release for a new application |
 | GraphQL peer | `^16.11.0` |
-| MongoDB facade | Mongoose `^8.24.10`; MongoDB 7 or 8 replica set/sharded cluster for mutations |
+| MongoDB facade | Mongoose `^9.13.4` (Node.js 20.19 or newer), or `^8.24.10`; MongoDB 7 or 8 replica set/sharded cluster for mutations |
 | PostgreSQL facade | PostgreSQL 15, 16, or 18; `pg` `^8.16.3` |
 | Downloadable starters | Node.js 22.15.0 or newer, npm and the database selected in the corresponding quick start |
 | MCP tool generation | Opt-in `@simtlix/simfinity-mcp`; the SDK is needed for MCP transports |
 | Documentation development | Node.js 22.12.0 or newer |
 
-Mongoose 8.24.10 or later within version 8 is required to exclude the update-casting prototype-pollution vulnerability and the `sanitizeFilter` and `sanitizeProjection` bypasses. Existing applications should update Mongoose and their dependency lockfile, then run `npm audit`; upgrading Simfinity does not refresh every transitive dependency already locked by the application.
+Use Mongoose 9.13.4 or later: its MongoDB driver 7.9 fixes [GHSA-qmhq-mh7j-xr7c](https://github.com/advisories/GHSA-qmhq-mh7j-xr7c) (critical, SRV records can redirect `mongodb+srv` connections outside the expected domain), which no driver 6 release fixes, so `npm audit` reports it for every Mongoose 8 install. Mongoose 8 remains supported for applications that cannot leave Node.js 18; those should avoid untrusted DNS for `mongodb+srv` URIs. Within version 8, Mongoose 8.24.10 or later is required to exclude the update-casting prototype-pollution vulnerability and the `sanitizeFilter` and `sanitizeProjection` bypasses. Existing applications should update Mongoose and their dependency lockfile, then run `npm audit`; upgrading Simfinity does not refresh every transitive dependency already locked by the application.
 
 ## Deprecations
 
