@@ -12,6 +12,9 @@ export const versionFilter = (Model, expected) => ({
   version: expected === 1 ? Model.base.trusted({ $in: [1, null] }) : expected,
 });
 
+// Mongoose 9 accepts an update pipeline only with `updatePipeline: true`; Mongoose 8 ignores the option.
+export const updateOptions = (update) => (Array.isArray(update) ? { new: true, updatePipeline: true } : { new: true });
+
 export const versionedUpdate = (update, expected) => Array.isArray(update)
   ? [...update, { $set: { version: expected + 1 } }]
   : { ...update, version: expected + 1 };
@@ -336,8 +339,8 @@ export const createMongoIntegrity = (options = {}, callbacks) => {
         const versioned = expectedVersion !== undefined;
         const query = (versioned
           ? Model.findOneAndUpdate({ _id: objectId, ...versionFilter(Model, expectedVersion) },
-            versionedUpdate(update, expectedVersion), { new: true })
-          : Model.findByIdAndUpdate(objectId, update, { new: true })).session(session);
+            versionedUpdate(update, expectedVersion), updateOptions(update))
+          : Model.findByIdAndUpdate(objectId, update, updateOptions(update))).session(session);
         // No write at the ceiling, but still cast the raw existence lookup's key once.
         const exhausted = versioned && expectedVersion >= MAX_RECORD_VERSION;
         if (exhausted) query.cast(Model);

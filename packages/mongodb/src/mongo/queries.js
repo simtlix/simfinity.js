@@ -799,6 +799,12 @@ const compileFrame = async (ctx, quantifier, group) => {
   return { [`${alias}.0`]: { $exists: quantifier === 'ANY' } };
 };
 
+// The schema type of a primitive array's items, or the path's own. Mongoose 8 names it `caster` and
+// Mongoose 9 `embeddedSchemaType`; a document array keeps Mongoose 8's `caster` (its subdocument class).
+const elementSchemaType = (schemaType) => (schemaType?.$isMongooseDocumentArray
+  ? schemaType.caster ?? schemaType
+  : schemaType?.embeddedSchemaType ?? schemaType?.caster ?? schemaType);
+
 const castFilterValue = (value, resolved) => {
   if (value === null) return null;
   if (value === undefined || Array.isArray(value)
@@ -806,7 +812,7 @@ const castFilterValue = (value, resolved) => {
     throw filterError(`Expected a scalar value for ${resolved.mongoPath}`);
   }
   try {
-    const schemaType = resolved.schemaType?.caster || resolved.schemaType;
+    const schemaType = elementSchemaType(resolved.schemaType);
     const scalar = resolved.fieldType;
     if (scalar === GraphQLID && typeof value !== 'string' && typeof value !== 'number'
       && !(value instanceof mongoose.Types.ObjectId)) throw new Error('Invalid ID');
@@ -846,7 +852,7 @@ const comparisonDescription = (resolved) => {
 };
 
 const identityRepresentation = (resolved, path) => {
-  const representation = (resolved.schemaType?.caster ?? resolved.schemaType)?.instance;
+  const representation = elementSchemaType(resolved.schemaType)?.instance;
   if (!['ObjectId', 'String', 'Number'].includes(representation)) {
     throw filterError(`Field comparison on ${path} requires an ObjectId, String or Number identity model path`, 'UNSUPPORTED_QUERY');
   }
@@ -855,7 +861,7 @@ const identityRepresentation = (resolved, path) => {
 
 const comparisonStorage = (resolved, path) => {
   const description = comparisonDescription(resolved);
-  const schemaType = resolved.schemaType?.caster ?? resolved.schemaType;
+  const schemaType = elementSchemaType(resolved.schemaType);
   if (description.scalar !== 'Enum') return null;
   const entries = [];
   for (const entry of resolved.fieldType.getValues()) {
@@ -893,7 +899,7 @@ const exactComparison = (left, right) => {
 };
 
 const normalizeComparisonValue = (value, enumEntries, resolved) => {
-  const schemaType = resolved?.schemaType?.caster ?? resolved?.schemaType;
+  const schemaType = elementSchemaType(resolved?.schemaType);
   const temporal = resolved && isGraphQLisoDate(effectiveScalarName(resolved.fieldType));
   const nullable = temporal && schemaType && schemaType.instance !== 'Date'
     ? { $convert: { input: value, to: 'date', onNull: null, onError: null } }

@@ -78,7 +78,7 @@ describe('createMongoModel', () => {
     });
     const Model = modelOf(PersonType);
     const instanceOf = (path) => Model.schema.path(path)?.instance;
-    const itemInstanceOf = (path) => Model.schema.path(path)?.caster?.instance;
+    const itemInstanceOf = (path) => (Model.schema.path(path)?.embeddedSchemaType ?? Model.schema.path(path)?.caster)?.instance;
 
     expect({
       email: instanceOf('email'),

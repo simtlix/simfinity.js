@@ -7,7 +7,7 @@ import { createTransactionCallbacks } from '@simtlix/simfinity-core/internal/tra
 import { assertEmbeddableType, createMongoModel } from './models.js';
 import { MONGO_QUERY_OPERATORS, createMongoQueries } from './queries.js';
 import { withMongoTransaction } from './transactions.js';
-import { createMongoIntegrity, readVersionMiss, versionFilter, versionTypeName, versionedUpdate } from './integrity.js';
+import { createMongoIntegrity, readVersionMiss, versionFilter, updateOptions, versionTypeName, versionedUpdate } from './integrity.js';
 import {
   castModelId, castObjectId, castPathValue, invalidId, isQueryKeyCastFailure, mapIdCastError,
 } from './ids.js';
@@ -252,7 +252,7 @@ const schemaTypeComputes = (schemaType, seen) => {
   // schemaComputes is defined below: schemas and their paths contain each other.
   if (schemaType.schema && schemaComputes(schemaType.schema, '', seen)) return true;
   // Map values, array items and document array elements.
-  return [schemaType.$__schemaType, schemaType.$embeddedSchemaType, schemaType.caster]
+  return [schemaType.$__schemaType, schemaType.$embeddedSchemaType, schemaType.embeddedSchemaType, schemaType.caster]
     .some((inner) => schemaTypeComputes(inner, seen));
 };
 // `prefix` is a nested path of the schema; '' is the whole schema, as a subdocument's own.
@@ -309,7 +309,7 @@ export const createMongoAdapter = (options) => {
   //   mongoose.connection.useDb('tenant').useDb('audit'), which shares its client. A connection's
   //   otherDbs lists its direct useDb() children, not theirs, so the walk follows otherDbs at any
   //   depth.
-  //   useDb(name, { noListener: true }) leaves a connection out of its parent's otherDbs, so neither
+  //   with Mongoose 8, useDb(name, { noListener: true }) leaves a connection out of its parent's otherDbs, so neither
   //   it nor its descendants are seen, and native collection writes
   //   (mongoose.connection.collection()) compile no model;
   // - registered models on several clients have no single client to choose.
@@ -523,7 +523,7 @@ export const createMongoAdapter = (options) => {
       if (expected !== undefined) {
         return mapIdCastErrors(async () => {
           const query = mapQueryIdCastErrors(withSession(Model.findOneAndUpdate(
-            { _id: id, ...versionFilter(Model, expected) }, versionedUpdate(update, expected), { new: true },
+            { _id: id, ...versionFilter(Model, expected) }, versionedUpdate(update, expected), updateOptions(update),
           ), session), mapIdCastError);
           const versionMiss = () => readVersionMiss(
             Model, query.getFilter()._id, session, expected, true, versionTypeName(Model, getRegistrations()),
@@ -542,7 +542,7 @@ export const createMongoAdapter = (options) => {
         });
       }
       return mapQueryIdCastErrors(withSession(
-        Model.findByIdAndUpdate(id, update, { new: true }), session,
+        Model.findByIdAndUpdate(id, update, updateOptions(update)), session,
       ), mapIdCastError);
     },
     delete(Model, id, session, writeOptions) {
