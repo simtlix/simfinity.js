@@ -37,7 +37,7 @@ Both adapters are released together under the same version. Choose one package i
 ::: code-group
 
 ```sh [MongoDB]
-npm install @simtlix/simfinity-js graphql@^16.11.0 mongoose@^8.24.10
+npm install @simtlix/simfinity-js graphql@^16.11.0 mongoose@^9.13.4
 ```
 
 ```sh [PostgreSQL]
