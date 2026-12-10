@@ -11,6 +11,14 @@ import library from '../../package.json';
 
 This documentation covers Simfinity.js **{{ library.version }}**, for **MongoDB and PostgreSQL**. All seven packages, including the JavaScript client, are versioned together (see the [client guide](../guide/client)).
 
+## Upgrade to 3.20.0
+
+Version 3.20.0 implements [#212](https://github.com/simtlix/simfinity.js/issues/212): on MongoDB, a list or count whose filter requires `ANY` child of one collection of the queried record, through `AND` alone, first reads the matching children admitted by the child's `find` scope, at most `selectiveFrameLimit` + 1 (default 1000). When they fit, the parents they reference become a leading `_id` membership instead of one correlated `$lookup` per authorized parent; otherwise the correlated frame stays. See [selective `ANY` on MongoDB](../guide/queries#selective-any-on-mongodb).
+
+- Rows, counts, sorting and pages are unchanged. Such a query sends one more aggregate command, in the same session, to the child collection; without a transaction it reads the children a moment before the parents.
+- `OR` alternatives, nested quantifiers, field comparisons, a crossed reference before the collection, aggregates, collection fields, `ALL`, `NONE` and child models with aggregate middleware, an own `aggregate` static, a discriminator or a wrapped `collection.aggregate` keep the correlated frame.
+- `createMongoAdapter({ selectiveCollectionFrames: false })` restores the 3.19.4 plans. `MongoAdapterOptions` gains the optional `selectiveCollectionFrames` and `selectiveFrameLimit`; invalid values throw `INVALID_MONGO_ADAPTER_OPTIONS` (400). PostgreSQL is unchanged.
+
 ## Upgrade to 3.19.4
 
 Version 3.19.4 fixes [#207](https://github.com/simtlix/simfinity.js/issues/207) and applies one rule on every backend: a type registered with `addNoEndpointType()` is an embedded value, and a type that a relation references is an entity registered with `connect()`. See [embedded values and entities](../guide/relationships#embedded-values-and-entities).

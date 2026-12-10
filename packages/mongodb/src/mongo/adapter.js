@@ -204,6 +204,22 @@ const readCollectionBatching = (options) => {
   return { enabled: batchedCollections, parentsPerCommand: collectionBatchSize };
 };
 
+// Selective collection frames (#212), on unless `selectiveCollectionFrames: false`. A find or count whose
+// filter requires ANY child of one stored collection first reads at most `selectiveFrameLimit` + 1
+// matching admitted children. When they fit, the parents they reference become an `_id` membership
+// that leads the root pipeline; otherwise, and for child models whose aggregate reads Mongoose
+// would change (see batchesAggregate), the correlated frame stays.
+const DEFAULT_SELECTIVE_FRAME_LIMIT = 1000;
+const MAX_SELECTIVE_FRAME_LIMIT = 100000;
+const readSelectiveFrames = (options) => {
+  const { selectiveCollectionFrames = true, selectiveFrameLimit = DEFAULT_SELECTIVE_FRAME_LIMIT } = options ?? {};
+  if (typeof selectiveCollectionFrames !== 'boolean') throw invalidAdapterOption('selectiveCollectionFrames must be true or false');
+  if (!Number.isSafeInteger(selectiveFrameLimit) || selectiveFrameLimit < 1 || selectiveFrameLimit > MAX_SELECTIVE_FRAME_LIMIT) {
+    throw invalidAdapterOption(`selectiveFrameLimit must be an integer from 1 to ${MAX_SELECTIVE_FRAME_LIMIT}`);
+  }
+  return { enabled: selectiveCollectionFrames, limit: selectiveFrameLimit };
+};
+
 // Mongoose applies aggregate middleware, a model's own aggregate static (schema.static, loadClass, or
 // a model from another Mongoose copy), a discriminator's key and a wrapper of the model's
 // collection.aggregate to the command's pipeline only, never to $unionWith sub-pipelines, so such
@@ -294,6 +310,19 @@ export const createMongoAdapter = (options) => {
   const callbacks = createTransactionCallbacks();
   const integrity = createMongoIntegrity(options, callbacks);
   const collectionBatching = readCollectionBatching(options);
+  const selectiveFrames = readSelectiveFrames(options);
+  // The parent keys of the matching children, as $lookup compares them (an array key holds each
+  // element), or null when more than the limit match or the child model's aggregate reads differ.
+  const semijoinOptions = (session) => (selectiveFrames.enabled ? {
+    async semijoinProbe({ model, connectionField, pipeline }) {
+      if (!batchesAggregate(model)) return null;
+      const probe = [...pipeline, { $limit: selectiveFrames.limit + 1 }, { $project: { _id: 0, k: `$${connectionField}` } }];
+      const rows = await mapRegexErrors(probe, withSession(model.aggregate(probe), session));
+      if (rows.length > selectiveFrames.limit) return null;
+      // At most the limit; a repeated key in $in is harmless.
+      return rows.flatMap(({ k }) => (Array.isArray(k) ? k : [k])).filter((key) => key != null);
+    },
+  } : undefined);
   let queries;
   let getRegistrations = () => [];
   const privateConnectionFields = new Map();
@@ -562,7 +591,7 @@ export const createMongoAdapter = (options) => {
     },
     async find(Model, gqltype, args, session, { requiredId } = {}) {
       integrity.assertReady();
-      const pipeline = await queries.buildQuery(args, gqltype);
+      const pipeline = await queries.buildQuery(args, gqltype, false, semijoinOptions(session));
       // Mongoose does not cast aggregation stages, so cast the key type here, without setters.
       if (requiredId != null) pipeline.unshift({ $match: { _id: castModelId(Model, requiredId) } });
       if (pipeline.length === 0) return versionedRead(Model, withSession(Model.find({}), session), true);
@@ -570,7 +599,7 @@ export const createMongoAdapter = (options) => {
     },
     async count(Model, gqltype, args, session) {
       integrity.assertReady();
-      const pipeline = await queries.buildQuery(args, gqltype, true);
+      const pipeline = await queries.buildQuery(args, gqltype, true, semijoinOptions(session));
       const result = await mapRegexErrors(pipeline, withSession(Model.aggregate(pipeline), session));
       return result[0] ? result[0].size : 0;
     },

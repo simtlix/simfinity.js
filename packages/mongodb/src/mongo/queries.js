@@ -685,6 +685,23 @@ const compileElementFrame = async (ctx, quantifier, group, crossed, scopes, look
   return { [`${alias}.0`]: { $exists: quantifier === 'ANY' } };
 };
 
+const QUANTIFIERS = ['ANY', 'ALL', 'NONE'];
+const groupHasQuantifier = (group) => QUANTIFIERS.some((key) => group[key]?.length)
+  || ['AND', 'OR'].some((key) => group[key]?.some(groupHasQuantifier));
+
+// A selective ANY over one stored collection of the queried record (#212). The correlated frame
+// runs its child lookup once per candidate parent; when few admitted children match, a bounded
+// probe reads them first, from the child's own indexes, and the frame becomes an exact `_id`
+// membership on the parents they reference, which the root pipeline also applies up front.
+// Eligible only where moving the child predicate cannot change the query's meaning: a root frame
+// of a find or count reached through conjunctions alone, crossing nothing before the collection,
+// without aggregate anchors, comparisons, nested quantifiers or values bound from outside.
+const semijoinCandidate = (ctx, quantifier, group, segments, crossed, childCtx) => ctx.semijoin && quantifier === 'ANY'
+  && ctx.operation === 'find' && !ctx.disjunct && !ctx.inFrame && !ctx.element && !ctx.origin && !ctx.ancestors.length
+  && segments.length === 1 && !(group.__implicit === true && group.__anchor?.length)
+  && !groupHasComparison(group) && !groupHasQuantifier(group)
+  && !crossed.guards.length && childCtx.bindings.size === 0;
+
 const compileFrame = async (ctx, quantifier, group) => {
   const build = relationBuild(ctx.included);
   const anchor = group.__implicit === true ? group.__anchor ?? [] : [];
@@ -777,6 +794,23 @@ const compileFrame = async (ctx, quantifier, group) => {
   const collection = !!getListShape(field.type);
   const localField = joinPath(crossed.parent.key, collection ? '_id' : getFieldStorageName(name, field));
   const foreignField = collection ? normalizeConnectionField(targetType, field.extensions.relation.connectionField || name).storageFieldName : '_id';
+  if (collection && semijoinCandidate(ctx, quantifier, group, segments, crossed, childCtx)) {
+    // The probe runs exactly the frame's child pipeline, the child scope and then the body, over every child.
+    const parents = await ctx.semijoin.probe({
+      model: getModel(targetType),
+      connectionField: foreignField,
+      pipeline: [
+        ...(scope?.stages ?? []), ...stages,
+        ...(body === null ? [] : [{ $match: body }]),
+      ],
+    });
+    if (Array.isArray(parents)) {
+      const membership = { _id: { $in: parents } };
+      ctx.semijoin.prefilters.push(membership);
+      appendLookups(ctx.stages, ctx.included, lookups);
+      return membership;
+    }
+  }
   const visibility = [];
   if (crossed.guards.length) {
     const variable = `sf_v${build.counts.binding++}`;
@@ -1214,7 +1248,7 @@ const buildFilterGroupMatch = async (rawFilterGroup, gqltype, aggregateClauses, 
   if (filterGroup.OR?.length > 0) {
     const orParts = [];
     for (const subGroup of filterGroup.OR) {
-      const subMatch = await buildFilterGroupMatch(subGroup, gqltype, aggregateClauses, aggregationsIncluded, depth + (subGroup.__implicit === true ? 0 : 1), ctx);
+      const subMatch = await buildFilterGroupMatch(subGroup, gqltype, aggregateClauses, aggregationsIncluded, depth + (subGroup.__implicit === true ? 0 : 1), { ...ctx, disjunct: true });
       if (subMatch) orParts.push(subMatch);
     }
     if (orParts.length === 1) {
@@ -1233,8 +1267,9 @@ const FIND_CONTROL_KEYS = new Set(['pagination', 'sort', 'AND', 'OR']);
 // `aggregation` is the expression argument only on aggregate queries; elsewhere it names a field.
 const AGGREGATE_CONTROL_KEYS = new Set([...FIND_CONTROL_KEYS, 'aggregation']);
 
-const collectFiltersAndLookups = async (rawInput, gqltype, aggregateClauses, aggregationsIncluded, operation = 'find', aggregation) => {
+const collectFiltersAndLookups = async (rawInput, gqltype, aggregateClauses, aggregationsIncluded, operation = 'find', aggregation, semijoin) => {
   const ctx = rewriteContext(gqltype, operation, aggregation);
+  if (semijoin) ctx.semijoin = semijoin;
   validateQuantifiedGroups(rawInput, ctx);
   const input = frameCollectionPaths(rawInput, ctx);
   // Top-level arguments are field filters plus AND/OR groups; `conditions` is a key only inside groups.
@@ -1276,7 +1311,7 @@ const collectFiltersAndLookups = async (rawInput, gqltype, aggregateClauses, agg
   if (input.OR?.length > 0) {
     const orParts = [];
     for (const group of input.OR) {
-      const groupMatch = await buildFilterGroupMatch(group, gqltype, aggregateClauses, aggregationsIncluded, 0, ctx);
+      const groupMatch = await buildFilterGroupMatch(group, gqltype, aggregateClauses, aggregationsIncluded, 0, { ...ctx, disjunct: true });
       if (groupMatch) orParts.push(groupMatch);
     }
     if (orParts.length === 1) {
@@ -1319,12 +1354,20 @@ const buildSortClause = (sortTerms, gqltype, aggregateClauses, aggregationsInclu
   return { $sort: sortExpressions };
 };
 
-const buildQuery = async (input, gqltype, isCount) => {
+// `options.semijoinProbe`, given by the adapter, lets a selective root ANY read its matching children
+// first (see semijoinCandidate). It receives `{ model, connectionField, pipeline }` and resolves to the
+// referenced parent keys, or null to keep the correlated frame.
+const buildQuery = async (input, gqltype, isCount, options) => {
   const aggregateClauses = [];
   const aggregationsIncluded = {};
   const paging = paginationStages(input.pagination, true);
+  const semijoin = typeof options?.semijoinProbe === 'function' ? { probe: options.semijoinProbe, prefilters: [] } : null;
 
-  const matchStage = await collectFiltersAndLookups(input, gqltype, aggregateClauses, aggregationsIncluded, 'find');
+  const matchStage = await collectFiltersAndLookups(input, gqltype, aggregateClauses, aggregationsIncluded, 'find', undefined, semijoin);
+  // A membership on a conjunct of the whole filter leads the pipeline, before every join.
+  if (semijoin?.prefilters.length) {
+    aggregateClauses.unshift({ $match: semijoin.prefilters.length === 1 ? semijoin.prefilters[0] : { $and: semijoin.prefilters } });
+  }
   if (matchStage) aggregateClauses.push(matchStage);
 
   if (isCount) {
