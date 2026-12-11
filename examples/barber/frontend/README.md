@@ -4,7 +4,7 @@ Shared Next.js 16 app for the MongoDB and PostgreSQL barber examples: public dis
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
-The client is installed from npm at exactly **3.19.4**, matching both Barber backends. Its bundled declarations replace `src/types/simfinity-js-client.d.ts`; booking queries use the package's result generics. The provider passes `descriptorEndpoint`, the backend's `/graphql-metadata` next to `NEXT_PUBLIC_GRAPHQL_URL`, so the client reads the [client descriptor](../../../docs/reference/client-descriptor.md) and makes no introspection request; it keeps the JWT headers.
+The client is installed from npm at exactly **3.20.0**, matching both Barber backends. Its bundled declarations replace `src/types/simfinity-js-client.d.ts`; booking queries use the package's result generics. The provider passes `descriptorEndpoint`, the backend's `/graphql-metadata` next to `NEXT_PUBLIC_GRAPHQL_URL`, so the client reads the [client descriptor](../../../docs/reference/client-descriptor.md) and makes no introspection request; it keeps the JWT headers.
 
 ## Overview
 
@@ -24,7 +24,7 @@ There is **no** `simfinitySetup/` folder, **no** `registerFormCustomization`, an
 | Primary UI | Tailwind CSS 4 | MD3-style tokens in `globals.css` / `@theme` |
 | Charts / maps | Recharts, Leaflet + react-leaflet | Dynamic import where needed |
 | Simfinity (runtime) | `src/lib/simfinity/` | `SimfinityClientProvider`, `I18nProvider`, hooks (mirrors former fe-components subset) |
-| GraphQL client API | `@simtlix/simfinity-js-client` | 3.19.4 (exact, with bundled TypeScript declarations) |
+| GraphQL client API | `@simtlix/simfinity-js-client` | 3.20.0 (exact, with bundled TypeScript declarations) |
 | Component dev | Storybook 10 | `@storybook/nextjs-vite` |
 | Tests | Vitest 4 (Storybook browser tests + `npm run test:unit`), Playwright | Unit tests for the class-merge, business-hours, booking-slot, booking-error and catalog helpers |
 
