@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
 import mongoose from 'mongoose';
 import { GraphQLBoolean, GraphQLID, GraphQLInt, GraphQLList, GraphQLObjectType, GraphQLString } from 'graphql';
 import { createMongoAdapter, createRuntime } from '../../packages/mongodb/src/index.js';
@@ -120,6 +120,53 @@ describe.skipIf(!uri)('MongoDB selective collection frames (#212)', () => {
     for (const fixture of [fast, tiny]) {
       expect(await fixture.list(input)).toEqual(reference);
     }
+  });
+
+  test('paginated absence streams an indexed parent order and retains both scopes and the count', async () => {
+    const model = fast.entries();
+    const index = { partition: 1, visible: 1, name: 1, _id: 1 };
+    const input = any([eq('number', 15)]);
+    const group = input.AND[0];
+    group.NONE = group.ANY;
+    delete group.ANY;
+    input.pagination = { page: 1, size: 2, count: true };
+    const reference = await plain.list(input);
+    await model.collection.createIndex(index, { name: 'localized', collation: { locale: 'en', strength: 2 } });
+    commands.length = 0;
+    expect(await fast.list(input)).toEqual(reference);
+    const dataCommand = () => commands.find((command) => command.aggregate === model.collection.collectionName
+      && command.pipeline.some((stage) => stage.$sort));
+    expect(dataCommand().pipeline[0]).toHaveProperty('$lookup');
+    await model.collection.createIndex(index);
+    commands.length = 0;
+    expect(await fast.list(input)).toEqual(reference);
+    expect(reference.names).toEqual(['e02 other definition', 'e03 private']);
+    const roots = commands.filter((command) => command.aggregate === model.collection.collectionName);
+    expect(roots).toHaveLength(2);
+    const data = roots.find((command) => command.pipeline.some((stage) => stage.$sort)).pipeline;
+    expect(data[0]).toEqual({ $sort: { name: 1, _id: 1 } });
+    expect(data.findIndex((stage) => stage.$lookup)).toBeLessThan(data.findIndex((stage) => stage.$limit));
+    expect(roots.find((command) => command.pipeline.some((stage) => stage.$count)).pipeline[0]).toHaveProperty('$lookup');
+
+    const unavailable = vi.spyOn(mongoose.Aggregate.prototype, 'explain').mockRejectedValueOnce(new Error('Explain unavailable'));
+    try {
+      commands.length = 0;
+      expect(await fast.list(input)).toEqual(reference);
+      expect(unavailable).toHaveBeenCalledOnce();
+      expect(dataCommand().pipeline[0]).toHaveProperty('$lookup');
+    } finally {
+      unavailable.mockRestore();
+    }
+
+    input.pagination.page = 2;
+    expect(await fast.list(input)).toEqual(await plain.list(input));
+    // This query cannot obtain its order from an index.
+    input.sort.terms[0].field = 'state';
+    input.sort.terms[0].order = 'DESC';
+    delete group.conditions;
+    commands.length = 0;
+    await fast.list(input);
+    expect(dataCommand().pipeline[0]).toHaveProperty('$lookup');
   });
 
   test('fixed sort and pagination keep their pages', async () => {
