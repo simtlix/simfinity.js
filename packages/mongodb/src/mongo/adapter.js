@@ -233,6 +233,43 @@ const batchesAggregate = (Model) => Model?.aggregate === mongoose.Model.aggregat
 // aggregate without a session joins the transaction.
 const inTransactionStore = (Model) => Model?.db?.base?.transactionAsyncLocalStorage?.getStore()?.session != null;
 
+// A root NONE lookup adds a witness array without multiplying rows. A total order on stored
+// parent scalars commutes with the absence match, but skip and limit must stay after the match.
+const orderableScalars = new Set(['ObjectId', 'String', 'Number', 'Date', 'Boolean', 'Decimal128']);
+const orderedIndexScan = (plan) => {
+  if (plan?.stage === 'IXSCAN') return true;
+  if (plan?.stage === 'FETCH') return orderedIndexScan(plan.inputStage);
+  return plan?.stage === 'SORT_MERGE' && plan.inputStages?.length > 0 && plan.inputStages.every(orderedIndexScan);
+};
+
+const requiresAbsence = (predicate, field) => predicate[field]?.$exists === false
+  || predicate.$and?.some((term) => requiresAbsence(term, field));
+
+const orderAbsencePage = async (Model, pipeline) => {
+  const [lookupStage, matchStage, sortStage] = pipeline;
+  const lookup = lookupStage?.$lookup;
+  const sort = sortStage?.$sort;
+  if (lookup?.localField !== '_id' || !lookup.foreignField || !sort || !sort._id || !matchStage?.$match) return pipeline;
+  if (!requiresAbsence(matchStage.$match, `${lookup.as}.0`)) return pipeline;
+  // String IDs can tie under a non-simple collation even when the stored strings differ.
+  if (Model.schema.path('_id')?.instance !== 'ObjectId' || Object.keys(sort).some((key) =>
+    key === lookup.as || key.includes('.') || !orderableScalars.has(Model.schema.path(key)?.instance))) return pipeline;
+
+  // A blocking early sort would buffer all candidates instead of the requested top K. Ask for
+  // the physical plan only, using the real indexes and collation. Decline unknown plan shapes.
+  const candidate = [sortStage, lookupStage, matchStage, ...pipeline.slice(3)];
+  let plan;
+  try {
+    plan = await Model.aggregate(candidate).explain('queryPlanner');
+  } catch {
+    // Explain is advisory. Run the ordinary aggregate with its own authorization and error mapping.
+    return pipeline;
+  }
+  const stages = plan?.stages;
+  const winning = stages?.[0]?.$cursor?.queryPlanner?.winningPlan;
+  return stages?.[1]?.$lookup && orderedIndexScan(winning?.queryPlan ?? winning) ? candidate : pipeline;
+};
+
 // The statics that getById, update and delete call, directly or through each other.
 const BY_ID_STATICS = ['findById', 'findOne', 'findByIdAndUpdate', 'findOneAndUpdate', 'findByIdAndDelete', 'findOneAndDelete'];
 // Mongoose's automatic ObjectId setter only changes document assignments, never query filters.
@@ -595,7 +632,9 @@ export const createMongoAdapter = (options) => {
       // Mongoose does not cast aggregation stages, so cast the key type here, without setters.
       if (requiredId != null) pipeline.unshift({ $match: { _id: castModelId(Model, requiredId) } });
       if (pipeline.length === 0) return versionedRead(Model, withSession(Model.find({}), session), true);
-      return mapRegexErrors(pipeline, withSession(Model.aggregate(pipeline), session));
+      const page = selectiveFrames.enabled && requiredId == null && args.pagination?.size > 0 && !session && !inTransactionStore(Model)
+        && pipeline[0]?.$lookup && batchesAggregate(Model) ? await orderAbsencePage(Model, pipeline) : pipeline;
+      return mapRegexErrors(page, withSession(Model.aggregate(page), session));
     },
     async count(Model, gqltype, args, session) {
       integrity.assertReady();
