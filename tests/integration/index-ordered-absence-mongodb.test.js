@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import mongoose from 'mongoose';
 import { registerAbsenceDirectory } from '../fixtures/absence-directory.js';
@@ -11,20 +12,29 @@ const input = (terms = ordered(), page = 1, count = true) => ({
 });
 
 describe.skipIf(!uri)('indexed absence with real MongoDB parent collections', () => {
+  const database = 'indexed_absence_' + randomUUID().replaceAll('-', '');
   let db;
+  let owned = false;
   const commands = [];
   const monitor = ({ commandName, command }) => {
     if (commandName === 'explain' || commandName === 'aggregate') commands.push(command);
   };
 
   beforeAll(async () => {
-    db = await mongoose.createConnection(uri, { dbName: new URL(uri).pathname.slice(1) + '_indexed_absence', monitorCommands: true }).asPromise();
+    db = await mongoose.createConnection(uri, { dbName: database, monitorCommands: true }).asPromise();
+    await db.db.createCollection('fixtureOwnership');
+    await db.db.collection('fixtureOwnership').insertOne({ _id: database });
+    owned = true;
     db.getClient().on('commandStarted', monitor);
   });
   afterAll(async () => {
-    db.getClient().off('commandStarted', monitor);
-    await db.dropDatabase();
-    await db.close();
+    if (!db) return;
+    try {
+      db.getClient().off('commandStarted', monitor);
+      if (owned && await db.db.collection('fixtureOwnership').findOne({ _id: database })) await db.dropDatabase();
+    } finally {
+      await db.close();
+    }
   });
 
   async function fixture(prefix, { stringId = false, hook, collation } = {}) {
