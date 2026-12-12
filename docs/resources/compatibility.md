@@ -11,6 +11,14 @@ import library from '../../package.json';
 
 This documentation covers Simfinity.js **{{ library.version }}**, for **MongoDB and PostgreSQL**. All seven packages, including the JavaScript client, are versioned together (see the [client guide](../guide/client)).
 
+## Upgrade to 3.20.1
+
+Version 3.20.1 implements [#220](https://github.com/simtlix/simfinity.js/issues/220). On MongoDB, a paginated root list whose filter has a single correlated `NONE` test can read parents in index order and stop once the page is full. Before, it probed every authorized parent before sorting. The sort must use stored scalar parent fields and include the ObjectId `id` as a tie-breaker. See [selective `ANY` on MongoDB](../guide/queries#selective-any-on-mongodb).
+
+- Rows, counts, sorting and pages are unchanged. Parent and child scopes still apply before the offset and limit. Exact counts and deep offsets cost what they did in 3.20.0.
+- Each eligible page sends one extra `explain('queryPlanner')` command for the parent collection before its data aggregate, even when the adapter keeps the ordinary plan. The extra command shows up in command monitoring and profilers. The adapter moves the sort only when the winning plan streams an index under the collection's collation. A blocking sort, an unknown plan shape, an explain error, aggregate hooks, a supplied session or transaction, a String `_id`, or a sort without the `id` tie-breaker keeps the 3.20.0 pipeline.
+- `createMongoAdapter({ selectiveCollectionFrames: false })` also turns this off. There is no public API, option or dependency change, and PostgreSQL is unchanged.
+
 ## Upgrade to 3.20.0
 
 Version 3.20.0 implements [#212](https://github.com/simtlix/simfinity.js/issues/212): on MongoDB, a list or count whose filter requires `ANY` child of one collection of the queried record, through `AND` alone, first reads the matching children admitted by the child's `find` scope, at most `selectiveFrameLimit` + 1 (default 1000). When they fit, the parents they reference become a leading `_id` membership instead of one correlated `$lookup` per authorized parent; otherwise the correlated frame stays. See [selective `ANY` on MongoDB](../guide/queries#selective-any-on-mongodb).
