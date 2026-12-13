@@ -69,7 +69,7 @@ Type registrations and middleware belong to the selected runtime instance. The d
 
 ### Original schema families
 
-An application can publish a nullable, named output field while requests on an earlier schema finish. Opt in when constructing the runtime and register the output bindings before connecting the entities. Each binding fixes the field's scalar or enum type and its resolver. The manifest selects a binding and supplies a stable application key.
+An application can publish a nullable, named output field while requests on an earlier schema finish. Opt in when constructing the runtime and register the output bindings before connecting the entities. Each binding fixes the field's scalar or enum type and its resolver. The manifest selects a binding and supplies a stable application key. The option is available through `createRuntime` from `@simtlix/simfinity-core` with an engine adapter such as `createMongoAdapter()`. The package-root facades and `createPostgres()` do not accept it yet.
 
 ```javascript
 import { GraphQLFloat } from 'graphql';
