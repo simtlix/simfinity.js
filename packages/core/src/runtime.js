@@ -16,6 +16,9 @@ import {
 } from 'graphql';
 
 import SimfinityError from './errors/simfinity.error.js';
+import {
+  captureOutputBindings, createDeclarationGraph, createOriginalFamily, invalidSchemaVariant,
+} from './original-schema-family.js';
 import { captureSchemaRegistrations } from './schema-registrations.js';
 import InternalServerError from './errors/internal-server.error.js';
 import { ForbiddenError } from './auth/errors.js';
@@ -598,8 +601,7 @@ const attemptInputs = (input, type) => {
   };
 };
 
-export const createRuntime = (adapter) => {
-  const afterCommit = createAfterCommit(adapter);
+const runtimeState = (adapter) => {
   if (!adapter) {
     throw new SimfinityError('A database adapter is required', 'ADAPTER_REQUIRED', 500);
   }
@@ -616,10 +618,16 @@ export const createRuntime = (adapter) => {
   const writeFeatures = resolveWriteFeatures(adapter.writeFeatures);
 
   const stateValue = adapter.stateValue || ((state) => state.name);
-  const runtimeIdentity = {};
-  // The identity that execution states (execution-state.js) compare, so that a session lent to another
-  // runtime finds no state.
-  const runtimeToken = {};
+  return { adapter, supportedOperators, supportsReferenceEmptiness, supportsQuantifiers, supportsValuePath,
+    supportsElementFrames, supportsEveryOperator, writeFeatures, stateValue, afterCommit: createAfterCommit(adapter),
+    runtimeIdentity: {}, runtimeToken: {} };
+};
+
+// Each executable graph closes over its own registrations and generated inputs. Storage binding,
+// configuration, the transaction token and after-commit handling belong to the one runtime.
+const createSchemaEnvironment = (shared, prepared = false) => {
+  const { adapter, supportedOperators, supportsReferenceEmptiness, supportsQuantifiers, supportsValuePath,
+    supportsElementFrames, supportsEveryOperator, writeFeatures, stateValue, afterCommit, runtimeIdentity, runtimeToken } = shared;
   const typesDict = { types: {} };
   const waitingInputType = {};
   const typesDictForUpdate = { types: {} };
@@ -4592,7 +4600,7 @@ const createSchema = (includedQueryTypes, includedMutationTypes, includedCustomM
   });
   const { protectedTypes, reserveVersionNames } = assertConcurrencyDeclarations(applicationTypes);
   assertEmbeddedValueRelations();
-  if (adapter.prepare) {
+  if (!prepared && adapter.prepare) {
     adapter.prepare(getRegistrations(), { createCollection: !preventCollectionCreation });
   }
   // prepare() describes protected types from their declaration. Models, inputs, resolvers and query
@@ -4602,6 +4610,7 @@ const createSchema = (includedQueryTypes, includedMutationTypes, includedCustomM
   Object.values(typesDict.types).forEach((typeInfo) => {
     if (typeInfo.gqltype && !typeInfo.model) {
       if (typeInfo.endpoint) {
+        if (prepared) throw invalidSchemaVariant(`Missing prepared model for ${typeInfo.gqltype.name}`);
         typeInfo.model = adapter.createModel(typeInfo.gqltype, typeInfo.onModelCreated, {
           createCollection: !preventCollectionCreation,
         });
@@ -4887,6 +4896,14 @@ const invalidateCollectionInputs = (gqltype) => {
   }
 };
 
+const installRegistration = (registration) => {
+  const { gqltype, model } = registration;
+  invalidateCollectionInputs(gqltype);
+  waitingInputType[gqltype.name] = { gqltype, model };
+  typesDict.types[gqltype.name] = registration;
+  typesDictForUpdate.types[gqltype.name] = { ...registration };
+};
+
 const connect = (model, gqltype, simpleEntityEndpointName,
   listEntitiesEndpointName, controller, onModelCreated, stateMachine) => {
   const registration = {
@@ -4905,14 +4922,7 @@ const connect = (model, gqltype, simpleEntityEndpointName,
   concurrencyDeclared(gqltype);
   if (adapter.validateRegistration) adapter.validateRegistration(registration);
 
-  invalidateCollectionInputs(gqltype);
-  waitingInputType[gqltype.name] = {
-    model,
-    gqltype,
-  };
-  typesDict.types[gqltype.name] = registration;
-
-  typesDictForUpdate.types[gqltype.name] = { ...typesDict.types[gqltype.name] };
+  installRegistration(registration);
 };
 
 const addNoEndpointType = (gqltype) => {
@@ -4927,10 +4937,7 @@ const addNoEndpointType = (gqltype) => {
   concurrencyDeclared(gqltype);
   if (adapter.validateRegistration) adapter.validateRegistration(registration);
 
-  invalidateCollectionInputs(gqltype);
-  waitingInputType[gqltype.name] = { gqltype };
-  typesDict.types[gqltype.name] = registration;
-  typesDictForUpdate.types[gqltype.name] = { ...typesDict.types[gqltype.name] };
+  installRegistration(registration);
 };
 
 // Arguments that every list query and collection field generates, after the field filters.
@@ -5008,11 +5015,7 @@ function formatArgs(argsArray) {
   return graphqlArgs;
 }
 
-  if (adapter.bind) {
-    adapter.bind({ getModel, getType, getRegistrations });
-  }
-
-  return {
+  return { installRegistration, api: {
     configureQueryLimits,
     configureMutationLimits,
     configureAfterCommit: afterCommit.configure,
@@ -5032,5 +5035,80 @@ function formatArgs(argsArray) {
     deleteObject,
     transitionObject,
     preventCreatingCollection,
+  } };
+};
+
+const withSchemaVariants = (api, shared, outputBindings) => {
+  const declarations = createDeclarationGraph(type => {
+    if (runtimeBoundTypes.has(type) || protectionStatus.has(type)
+      || (isObjectType(type) && Object.values(type.getFields()).some(field => generatedResolvers.has(field.resolve) || isVersionField(field)))) {
+      throw invalidSchemaVariant(`Expected a clean declaration for ${type.name}`);
+    }
+  });
+  const bindings = captureOutputBindings(declarations, outputBindings);
+  const registrations = new Set();
+  const operations = [];
+  let sealed = false;
+  let original;
+  let family;
+  const open = () => {
+    if (sealed) throw invalidSchemaVariant('The original schema declarations have been sealed');
   };
+  const register = (gqltype, install) => {
+    open();
+    if (registrations.has(gqltype.name)) throw invalidSchemaVariant(`Duplicate registration for ${gqltype.name}`);
+    declarations.capture(gqltype);
+    install();
+    registrations.add(gqltype.name);
+  };
+  const declareOperation = (method, args) => {
+    open();
+    const declaration = declarations.copy(args, declarations.capture);
+    api[method](...declarations.copy(declaration, type => type));
+    operations.push({ method, declaration });
+  };
+  return {
+    ...api,
+    connect(model, type, ...args) { register(type, () => api.connect(model, type, ...args)); },
+    addNoEndpointType(type) { register(type, () => api.addNoEndpointType(type)); },
+    registerView(...args) { declareOperation('registerView', args); },
+    registerMutation(...args) { declareOperation('registerMutation', args); },
+    registerCustomQuery(...args) { declareOperation('registerCustomQuery', args); },
+    use(middleware) { declareOperation('use', [middleware]); },
+    createSchema(...args) {
+      open();
+      const inputs = declarations.copy(args, declarations.capture);
+      declarations.assertUnchanged();
+      sealed = true;
+      original = api.createSchema(...args);
+      const entries = api.getRegistrations().map(entry => ({
+        gqltype: entry.gqltype, model: entry.model, endpoint: entry.endpoint,
+        simpleEntityEndpointName: entry.simpleEntityEndpointName, listEntitiesEndpointName: entry.listEntitiesEndpointName,
+        controller: entry.controller, stateMachine: declarations.copy(entry.stateMachine, type => type),
+      }));
+      const endpoints = new Set(entries.filter(entry => entry.endpoint).map(entry => entry.gqltype.name));
+      family = createOriginalFamily(original, bindings, endpoints, extra => {
+        const remap = declarations.instantiate(extra);
+        const member = createSchemaEnvironment(shared, true);
+        for (const entry of entries) {
+          member.installRegistration({ ...entry, gqltype: remap(entry.gqltype) });
+        }
+        for (const { method, declaration } of operations) member.api[method](...declarations.copy(declaration, remap));
+        return member.api.createSchema(...declarations.copy(inputs, remap));
+      });
+      return original;
+    },
+    sealSchemaFamily(schema) {
+      if (!family || schema !== original) throw invalidSchemaVariant('Expected the original schema of this runtime');
+      return family;
+    },
+  };
+};
+
+export const createRuntime = (adapter, options = {}) => {
+  const shared = runtimeState(adapter);
+  const { api } = createSchemaEnvironment(shared);
+  const runtime = options.schemaVariants === undefined ? api : withSchemaVariants(api, shared, options.schemaVariants);
+  if (adapter.bind) adapter.bind({ getModel: api.getModel, getType: api.getType, getRegistrations: api.getRegistrations });
+  return runtime;
 };

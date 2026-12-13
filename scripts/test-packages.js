@@ -1066,6 +1066,17 @@ const batchMembers: {
   predicateResult: Equals<ReturnType<BatchPredicate>, boolean>;
 } = { readParameters: true, readResult: true, optionalRead: true, predicateParameters: true, predicateResult: true };
 void batchMembers;
+const variants = createRuntime(adapter, { schemaVariants: { TypedCoreBook: {
+  text: { type: GraphQLString, resolve: (_record, _args, _ctx, info, key) => info.fieldName + key },
+} } });
+const family = variants.sealSchemaFamily(variants.createSchema());
+const published = family.createVariant({ revision: 'v1', fields: [
+  { owner: 'TypedCoreBook', name: 'label', binding: 'text', key: 'stable' },
+] });
+const issued: string | null | undefined = family.memberFor(published.schema)?.revision;
+// @ts-expect-error A member is identified by the original schema object.
+family.memberFor('v1');
+void issued;
 const runtime = createRuntime(adapter);
 const type = new GraphQLObjectType({ name: 'TypedCoreBook', fields: { title: { type: GraphQLString } } });
 runtime.connect(null, type, 'typedCoreBook', 'typedCoreBooks');

@@ -32,6 +32,7 @@ Shared examples can import the selected instance from [your application’s runt
 | Inspect a create input | [getInputType](#getinputtype) | Generated `GraphQLInputObjectType` |
 | Create in an owned or existing transaction | [saveObject](#saveobject) | Saved object |
 | Update, delete or run a state action through the lifecycle | [updateObject, deleteObject and transitionObject](#updateobject-deleteobject-and-transitionobject) | Updated or deleted record |
+| Build an original with published output fields | [Original schema families](../guide/schema#original-schema-families) | An issued member with its schema and revision |
 | Run several generated mutations in one transaction | [the `transaction` option of createSchema](#the-transaction-option) | A `transaction` mutation field |
 | Set the maximum query page size and reference frames | [configureQueryLimits](#configurequerylimits) | Process-wide configuration |
 | Cap nested collection operations and transaction operations | [configureMutationLimits](#configuremutationlimits) | Process-wide configuration |
