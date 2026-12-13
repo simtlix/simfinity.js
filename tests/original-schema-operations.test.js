@@ -1,6 +1,7 @@
-import { GraphQLInterfaceType, GraphQLUnionType, GraphQLInputObjectType, GraphQLEnumType, GraphQLID, GraphQLList, GraphQLObjectType, GraphQLString, graphql } from 'graphql';
+import { GraphQLInterfaceType, GraphQLUnionType, GraphQLInputObjectType, GraphQLEnumType, GraphQLFloat, GraphQLID, GraphQLList, GraphQLObjectType, GraphQLString, graphql } from 'graphql';
 import { describe, expect, test, vi } from 'vitest';
 import { auth, createRuntime } from '../packages/core/src/index.js';
+import { buildClientDescriptor } from '../packages/descriptor/src/index.js';
 import { createOptimisticMemoryAdapter } from './helpers/optimistic-memory-adapter.js';
 
 const label = { type: GraphQLString, resolve: (_row, _args, _context, _info, key) => key };
@@ -91,8 +92,8 @@ describe('ordinary operations on retained original schemas', () => {
     const update = await observe(member, 'mutation { updategroup(input:{id:"1",version:1,lines:{updated:[{id:"2",name:"After"}]}}) { id version display } }');
     expect(update.updategroup).toEqual({ id: '1', version: 2, display: 'current' });
     expect((await run(f.schema, '{line(id:"2"){name}}')).line.name).toBe('After');
-    expect((await observe(f.schema, 'mutation {close_group(input:{id:"1",version:2}){state version}}')).close_group)
-      .toEqual({ state: 'CLOSED', version: 3 });
+    expect((await observe(member, 'mutation {close_group(input:{id:"1",version:2}){state version display}}')).close_group)
+      .toEqual({ state: 'CLOSED', version: 3, display: 'current' });
     const tx = await observe(member, 'mutation { transaction(operations:[{updategroup:{id:"1",version:3,name:"Final"}}]){updategroup{name version display}} }');
     expect(tx.transaction[0].updategroup).toEqual({ name: 'Final', version: 4, display: 'current' });
     expect((await run(f.schema, '{group(id:"1"){name version state}}')).group)
@@ -104,6 +105,21 @@ describe('ordinary operations on retained original schemas', () => {
     expect(f.adapter.update.mock.calls.filter(([model]) => model.name === 'FamilyGroup').map(call => call[4].expectedVersion))
       .toEqual([1, 2, 3]);
   });
+
+  test('the base can still transition its fixture after issuing a member', async () => {
+    const f = fixture();
+    f.adapter.seed('FamilyGroup', { _id: '1', name: 'Base control', state: 'OPEN', version: 1 });
+    const member = f.buildMember();
+    const observed = [];
+    const data = await run(f.schema, 'mutation { close_group(input:{id:"1",version:1}){state version} }',
+      { observe: type => observed.push(type) });
+    expect(data.close_group).toEqual({ state: 'CLOSED', version: 2 });
+    expect(observed).toContain(f.schema.getType('FamilyGroup'));
+    expect(observed).not.toContain(member.getType('FamilyGroup'));
+    expect((await run(member, '{group(id:"1"){state version display}}')).group)
+      .toEqual({ state: 'CLOSED', version: 2, display: 'current' });
+  });
+
   test('suspended reads and ordinary member views keep the right target after another build', async () => {
     const f = fixture();
     f.adapter.seed('FamilyGroup', { _id: '1', name: 'Base', state: 'OPEN', version: 1 });
@@ -124,16 +140,63 @@ describe('ordinary operations on retained original schemas', () => {
     expect(f.origins[0]).toBe(f.schema.getType('FamilyGroup'));
   });
 
-  test('rewires interfaces, unions, wrapped fields, arguments and cyclic input types in the same graph', () => {
-    const runtime = createRuntime(createOptimisticMemoryAdapter(), { schemaVariants: {} });
-    const node = new GraphQLInterfaceType({ name: 'FamilyNode', fields: { name: { type: GraphQLString } } });
+  test('concurrent member reads keep their own published scalar, value and descriptor', async () => {
+    const adapter = createOptimisticMemoryAdapter();
+    const numeric = { type: GraphQLFloat, resolve: row => row.score };
+    const text = { type: GraphQLString, resolve: row => row.caption };
+    const runtime = createRuntime(adapter, { schemaVariants: { ReadingNote: { numeric, text } } });
+    runtime.use(async ({ type, context }, next) => {
+      context.types.push(type.gqltype);
+      await context.onRead();
+      await next();
+    });
+    runtime.connect(null, new GraphQLObjectType({ name: 'ReadingNote', fields: {
+      id: { type: GraphQLID }, score: { type: GraphQLFloat }, caption: { type: GraphQLString },
+    } }), 'note', 'notes');
+    adapter.seed('ReadingNote', { _id: '1', score: 4.5, caption: 'four and a half' });
+    const base = runtime.createSchema();
+    const family = runtime.sealSchemaFamily(base);
+    const create = binding => family.createVariant({ revision: binding, fields: [
+      { owner: 'ReadingNote', name: 'rating', binding, key: 'rating' },
+    ] }).schema;
+    const read = async (schema, onRead) => {
+      const types = [];
+      const data = await run(schema, '{note(id:"1"){rating}}', { types, onRead });
+      expect(types).toContain(schema.getType('ReadingNote'));
+      expect(types.every(type => type === schema.getType(type.name))).toBe(true);
+      const field = buildClientDescriptor(schema).types.ReadingNote.fields.find(entry => entry.name === 'rating');
+      return [data.note.rating, schema.getType('ReadingNote').getFields().rating.type, field.type];
+    };
+    let enter, release;
+    const entered = new Promise(resolve => { enter = resolve; });
+    const resume = new Promise(resolve => { release = resolve; });
+    const first = create('numeric');
+    const pending = read(first, () => { enter(); return resume; });
+    try {
+      await entered;
+      const second = create('text');
+      const results = await Promise.all([pending, read(second, release)]);
+      expect(results).toEqual([[4.5, GraphQLFloat, 'Float'], ['four and a half', GraphQLString, 'String']]);
+    } finally {
+      release();
+    }
+    expect(base.getType('ReadingNote').getFields().rating).toBeUndefined();
+  });
+
+  test('rewires interfaces, unions, wrapped fields, arguments and cyclic input types in the same graph', async () => {
+    const adapter = createOptimisticMemoryAdapter();
+    const runtime = createRuntime(adapter, { schemaVariants: {} });
+    const resolveType = row => row.kind;
+    const nested = { kind: 'GraphNote', name: 'Nested' };
+    const node = new GraphQLInterfaceType({ name: 'FamilyNode', fields: { name: { type: GraphQLString } }, resolveType });
     const filter = new GraphQLInputObjectType({ name: 'FamilySelection', fields: () => ({ next: { type: filter } }) });
     const note = new GraphQLObjectType({ name: 'GraphNote', interfaces: [node], extensions: { audienceInterface: node }, fields: () => ({
       id: { type: GraphQLID }, name: { type: GraphQLString }, related: {
-        type: new GraphQLList(result), args: { filter: { type: filter } }, extensions: { virtual: true }, resolve: () => [],
+        type: new GraphQLList(result), args: { filter: { type: filter } }, extensions: { virtual: true }, resolve: () => [nested],
       },
+      node: { type: node, extensions: { virtual: true }, resolve: () => nested },
     }) });
-    const result = new GraphQLUnionType({ name: 'FamilyChoice', types: [note] });
+    const result = new GraphQLUnionType({ name: 'FamilyChoice', types: [note], resolveType });
     runtime.connect(null, note, 'note', 'notes');
     const original = runtime.createSchema();
     const member = runtime.sealSchemaFamily(original).createVariant({ revision: 'empty', fields: [] }).schema;
@@ -149,6 +212,12 @@ describe('ordinary operations on retained original schemas', () => {
     expect(argument).not.toBe(filter);
     expect(argument.getFields().next.type).toBe(argument);
     expect(current.getFields().name.type).toBe(GraphQLString);
+    adapter.seed('GraphNote', { _id: '1' });
+    for (const schema of [original, member]) {
+      const data = await run(schema, '{note(id:"1"){node{__typename name} related{... on FamilyNode {__typename name}}}}');
+      const expected = { __typename: 'GraphNote', name: 'Nested' };
+      expect(data.note).toEqual({ node: expected, related: [expected] });
+    }
   });
 
   test('base and member use the registered view parameter and the original enum token', async () => {
@@ -167,6 +236,72 @@ describe('ordinary operations on retained original schemas', () => {
       expect(argument.description).toBe('At registration');
       expect(argument.defaultValue).toBe(token);
       expect(argument.type.serialize(argument.defaultValue)).toBe('READY');
+    }
+  });
+
+  test('default denial and field resolvers stay local to each protected original', async () => {
+    const adapter = createOptimisticMemoryAdapter();
+    const title = row => row.name;
+    const detail = vi.fn((_row, _args, _context, _info, key) => key);
+    const unlisted = vi.fn(() => 'fixture only');
+    const runtime = createRuntime(adapter, { schemaVariants: { PolicyNote: {
+      text: { type: GraphQLString, resolve: detail }, other: { type: GraphQLString, resolve: unlisted },
+    } } });
+    runtime.connect(null, new GraphQLObjectType({ name: 'PolicyNote', fields: {
+      id: { type: GraphQLID }, name: { type: GraphQLString },
+      title: { type: GraphQLString, resolve: title, extensions: { virtual: true } },
+    } }), 'note', 'notes');
+    adapter.seed('PolicyNote', { _id: '1', name: 'Fixture' });
+    const base = runtime.createSchema();
+    const family = runtime.sealSchemaFamily(base);
+    const fields = schema => schema.getType('PolicyNote').getFields();
+    const create = revision => family.createVariant({ revision, fields: [
+      { owner: 'PolicyNote', name: 'detail', binding: 'text', key: revision },
+      { owner: 'PolicyNote', name: 'unlisted', binding: 'other', key: 'local' },
+    ] }).schema;
+    const protect = (schema, rules) => auth.createAuthPlugin({
+      RootQueryType: { note: () => true }, PolicyNote: rules,
+    }, { defaultPolicy: 'DENY' }).onSchemaChange({ schema });
+
+    protect(base, { title: () => true });
+    const baseResolver = fields(base).title.resolve;
+    expect(baseResolver).not.toBe(title);
+    const first = create('a');
+    expect(fields(first).title.resolve).toBe(title);
+    const second = create('b');
+    expect(fields(second).title.resolve).toBe(title);
+    const secondDetail = fields(second).detail.resolve;
+    const ruleFor = key => (_row, _args, context) => context.grants.includes(key);
+    protect(first, { title: () => true, detail: ruleFor('a') });
+    const firstTitle = fields(first).title.resolve;
+    const firstDetail = fields(first).detail.resolve;
+    expect(firstTitle).not.toBe(title);
+    expect(fields(second).title.resolve).toBe(title);
+    expect(fields(second).detail.resolve).toBe(secondDetail);
+    protect(second, { title: () => true, detail: ruleFor('b') });
+    expect(fields(second).detail.resolve).not.toBe(secondDetail);
+    expect(fields(first).title.resolve).toBe(firstTitle);
+    expect(fields(first).detail.resolve).toBe(firstDetail);
+    expect(fields(base).title.resolve).toBe(baseResolver);
+
+    const read = (schema, selection, grants) => graphql({
+      schema, source: '{ note(id:"1") { title ' + selection + ' } }', contextValue: { grants },
+    });
+    for (const [schema, grant] of [[first, 'a'], [second, 'b']]) {
+      detail.mockClear();
+      const allowed = await read(schema, 'detail', [grant]);
+      expect(allowed.errors).toBeUndefined();
+      expect(allowed.data.note).toEqual({ title: 'Fixture', detail: grant });
+      expect(detail).toHaveBeenCalledTimes(1);
+
+      const rootOnly = await read(schema, 'detail', []);
+      expect(rootOnly.data.note).toEqual({ title: 'Fixture', detail: null });
+      expect(rootOnly.errors?.map(error => [error.path, error.extensions.code])).toEqual([[['note', 'detail'], 'FORBIDDEN']]);
+      expect(detail).toHaveBeenCalledTimes(1);
+      const withoutRule = await read(schema, 'unlisted', [grant]);
+      expect(withoutRule.data.note).toEqual({ title: 'Fixture', unlisted: null });
+      expect(withoutRule.errors?.map(error => [error.path, error.extensions.code])).toEqual([[['note', 'unlisted'], 'FORBIDDEN']]);
+      expect(unlisted).not.toHaveBeenCalled();
     }
   });
 
