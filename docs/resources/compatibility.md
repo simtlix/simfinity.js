@@ -11,6 +11,15 @@ import library from '../../package.json';
 
 This documentation covers Simfinity.js **{{ library.version }}**, for **MongoDB and PostgreSQL**. All seven packages, including the JavaScript client, are versioned together (see the [client guide](../guide/client)).
 
+## Upgrade to 3.21.0
+
+Version 3.21.0 implements [#226](https://github.com/simtlix/simfinity.js/issues/226). It adds [original schema families](../guide/schema#original-schema-families) to `@simtlix/simfinity-core`. `createRuntime(adapter, { schemaVariants })` captures output bindings before the entities are registered. `runtime.sealSchemaFamily(base)` then returns a family whose `createVariant()` builds members on the base's prepared models. Each member publishes nullable scalar or enum virtual outputs.
+
+- The feature is opt-in. `createRuntime(adapter)`, `createRuntime(adapter, {})` and the existing facades keep their schemas, models and plans. `createRuntime(adapter, null)` now throws a `TypeError`. Before, the second argument was ignored.
+- A member adds no stored fields, filters, sort keys or mutation inputs. Storage preparation and model creation run once for the base. Authorization rules, including rules for published fields, must be installed on each member before serving it.
+- The option is available through `createRuntime` from core with an engine adapter such as `createMongoAdapter()`. The package-root facades and `createPostgres()` do not accept it yet. Published bindings accept nullable scalars and enums only.
+- New declarations: `PublishedOutputBinding`, `OriginalSchemaMember`, `OriginalSchemaFamily` and `RuntimeWithSchemaVariants`. No dependency changes.
+
 ## Upgrade to 3.20.1
 
 Version 3.20.1 implements [#220](https://github.com/simtlix/simfinity.js/issues/220). On MongoDB, a paginated root list whose filter has a single correlated `NONE` test can read parents in index order and stop once the page is full. Before, it probed every authorized parent before sorting. The sort must use stored scalar parent fields and include the ObjectId `id` as a tie-breaker. See [selective `ANY` on MongoDB](../guide/queries#selective-any-on-mongodb).
