@@ -71,6 +71,7 @@ Public subpaths: `/auth`, `/auth/errors`, `/auth/expressions`, `/auth/rules`, `/
 
 | I want to… | Read |
 | --- | --- |
+| Publish named output fields on original schema variants | [Original schema families](https://simtlix.github.io/simfinity.js/guide/schema.html#original-schema-families) |
 | Learn the model and schema rules | [Schema & models](https://simtlix.github.io/simfinity.js/guide/schema.html), [relationships](https://simtlix.github.io/simfinity.js/guide/relationships.html) |
 | Understand filters, quantifiers and pagination | [Queries & filtering](https://simtlix.github.io/simfinity.js/guide/queries.html) |
 | Understand generated and transaction mutations | [Mutations](https://simtlix.github.io/simfinity.js/guide/mutations.html) |

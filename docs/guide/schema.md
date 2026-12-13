@@ -67,6 +67,41 @@ Here `SeasonType` is another `GraphQLObjectType`, such as the one in the [relati
 Type registrations and middleware belong to the selected runtime instance. The default MongoDB and PostgreSQL module facades each expose one instance; `createPostgres()` creates a separate PostgreSQL runtime with its own registrations. Register the application's types during startup and reuse the built schema. Do not register types or create a new schema for each request.
 :::
 
+### Original schema families
+
+An application can publish a nullable, named output field while requests on an earlier schema finish. Opt in when constructing the runtime and register the output bindings before connecting the entities. Each binding fixes the field's scalar or enum type and its resolver. The manifest selects a binding and supplies a stable application key.
+
+```javascript
+import { GraphQLFloat } from 'graphql';
+import { createRuntime } from '@simtlix/simfinity-core';
+import { buildClientDescriptor } from '@simtlix/simfinity-descriptor';
+
+const runtime = createRuntime(adapter, { schemaVariants: {
+  Serie: {
+    rating: {
+      type: GraphQLFloat,
+      resolve: (serie, _args, context, _info, key) =>
+        context.ratings.load({ serieId: serie.id, key }),
+    },
+  },
+} });
+runtime.connect(null, SerieType, 'serie', 'series');
+const base = runtime.createSchema();
+const family = runtime.sealSchemaFamily(base);
+const member = family.createVariant({
+  revision: 'catalog-2',
+  fields: [{ owner: 'Serie', name: 'viewerRating', binding: 'rating', key: 'audience' }],
+});
+const descriptor = buildClientDescriptor(member.schema);
+// A query on member.schema can select { series { name viewerRating } }.
+```
+
+The runtime captures the reachable application declarations at registration. Declare relationship targets and field thunks before registering them. Build the base once. Each member has fresh application types and generated roots, inputs and reference resolvers. The members use the base's prepared storage models and transaction driver. Building a member makes no storage preparation or model creation calls. Published outputs add no storage fields, mutation inputs, filters or sort keys.
+
+Select one issued member for a request. Pass its exact schema to GraphQL validation, execution and the [client descriptor](../reference/client-descriptor). `family.memberFor(schema)` returns the issued member for that object, including the base (revision `null`). The application owns the meaning, routing and retention of revision labels and installs its authorization rules, including rules for published fields, on each original before serving it. An issued member establishes its family identity only. Resolver callbacks keep their original closures and should use request context for request-specific data.
+
+
+
 ### Types belong to one runtime
 
 `createSchema()` adds generated resolvers and filter arguments to the relation fields of your type objects. Those resolvers read through the runtime that created them: its adapter, registrations, middleware and scopes. When a runtime first creates a schema, it therefore claims two kinds of object types:

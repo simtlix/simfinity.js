@@ -6,6 +6,7 @@ import type {
   GraphQLNonNull,
   GraphQLObjectType,
   GraphQLOutputType,
+  GraphQLResolveInfo,
   GraphQLScalarType,
   GraphQLSchema,
 } from 'graphql';
@@ -906,6 +907,30 @@ export interface DatabaseAdapter<Model = any, Session = any> {
    */
   batchesChildren?: ((model: Model, type: GraphQLObjectType, connectionField: string) => boolean) | undefined;
 }
+export interface PublishedOutputBinding {
+  readonly type: GraphQLScalarType | GraphQLEnumType;
+  /** Called on the normal GraphQL field path, with the opaque owner key from this member's manifest. */
+  readonly resolve: (source: unknown, args: Record<string, unknown>, context: unknown, info: GraphQLResolveInfo, key: string) => unknown;
+}
+export interface OriginalSchemaMember {
+  readonly schema: GraphQLSchema;
+  /** Null for the canonical base. Revision labels are opaque to core. */
+  readonly revision: string | null;
+}
+export interface OriginalSchemaFamily {
+  readonly base: OriginalSchemaMember;
+  memberFor(schema: GraphQLSchema): OriginalSchemaMember | undefined;
+  createVariant(manifest: { readonly revision: string; readonly fields: readonly {
+    readonly owner: string; readonly name: string; readonly binding: string; readonly key: string;
+  }[] }): OriginalSchemaMember;
+}
+export interface RuntimeWithSchemaVariants<Model = any, Session = any> extends Runtime<Model, Session> {
+  sealSchemaFamily(original: GraphQLSchema): OriginalSchemaFamily;
+}
+/** Opt in before registering types. Prepare the base once, then obtain its family by exact identity. */
+export function createRuntime<Model = any, Session = any>(adapter: DatabaseAdapter<Model, Session>, options: {
+  readonly schemaVariants: Readonly<Record<string, Readonly<Record<string, PublishedOutputBinding>>>>;
+}): RuntimeWithSchemaVariants<Model, Session>;
 export function createRuntime<Model = any, Session = any>(adapter: DatabaseAdapter<Model, Session>): Runtime<Model, Session>;
 
 /** Scoped single-reference joins, keyed by a dotted prefix relative to the containing frame. */
