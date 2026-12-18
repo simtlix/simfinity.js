@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import mongoose from 'mongoose';
-import { GraphQLFloat, GraphQLID, GraphQLObjectType, GraphQLString, graphql } from 'graphql';
+import { GraphQLFloat, GraphQLID, GraphQLObjectType, GraphQLString, graphql, printSchema } from 'graphql';
 import { createRuntime } from '../packages/core/src/index.js';
 import { buildClientDescriptor } from '../packages/descriptor/src/index.js';
 import { createOptimisticMemoryAdapter } from './helpers/optimistic-memory-adapter.js';
@@ -37,6 +37,23 @@ const fixture = () => {
 
 describe('original schema variants', () => {
   afterEach(() => mongoose.deleteModel(/^VariantControlNote$/));
+
+  test('fresh declarations rebuild on the prepared adapter and omission removes the output', () => {
+    const { runtime, base, model, original, family, prepare, createModel, bind } = fixture();
+    const field = { owner: base.name, name: 'price', type: GraphQLFloat, resolve: () => 0 };
+    const first = family.createVariant({ revision: 'one', fields: [field] });
+    const empty = family.createVariant({ revision: 'two', fields: [] });
+    expect(family.memberFor(first.schema)).toBe(first);
+    expect(first.schema.getType(base.name).getFields().price.type).toBe(GraphQLFloat);
+    for (const schema of [original, empty.schema]) {
+      expect(schema.getType(base.name).getFields().price).toBeUndefined();
+      expect(printSchema(first.schema).replace('  price: Float\n', '')).toBe(printSchema(schema));
+    }
+    expect(runtime.getModel(base)).toBe(model);
+    expect(bind).toHaveBeenCalledTimes(1);
+    expect(createModel).toHaveBeenCalledTimes(1);
+    expect(prepare).toHaveBeenCalledTimes(1);
+  });
 
   test('the variant advertises a new virtual output without changing the base descriptor', () => {
     const { original, buildMember } = fixture();

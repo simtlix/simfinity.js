@@ -917,12 +917,19 @@ export interface OriginalSchemaMember {
   /** Null for the canonical base. Revision labels are opaque to core. */
   readonly revision: string | null;
 }
+/** An output-only declaration built by trusted server code for one revision. */
+export interface DeclaredOutputField {
+  readonly owner: string;
+  readonly name: string;
+  readonly type: GraphQLOutputType;
+  readonly resolve: (source: unknown, args: Record<string, unknown>, context: unknown, info: GraphQLResolveInfo) => unknown;
+}
 export interface OriginalSchemaFamily {
   readonly base: OriginalSchemaMember;
   memberFor(schema: GraphQLSchema): OriginalSchemaMember | undefined;
-  createVariant(manifest: { readonly revision: string; readonly fields: readonly {
+  createVariant(manifest: { readonly revision: string; readonly fields: readonly (DeclaredOutputField | {
     readonly owner: string; readonly name: string; readonly binding: string; readonly key: string;
-  }[] }): OriginalSchemaMember;
+  })[] }): OriginalSchemaMember;
 }
 export interface RuntimeWithSchemaVariants<Model = any, Session = any> extends Runtime<Model, Session> {
   sealSchemaFamily(original: GraphQLSchema): OriginalSchemaFamily;
