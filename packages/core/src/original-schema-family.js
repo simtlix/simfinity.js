@@ -54,7 +54,12 @@ const constructors = new Set([GraphQLObjectType, GraphQLInterfaceType, GraphQLUn
 export const createDeclarationGraph = (assertClean, parent) => {
   const configs = new Map(parent?.configs);
   const names = new Map(parent?.names);
-  const enumTokens = new WeakSet();
+  const localTokens = new WeakSet();
+  // Inherit sealed token identities without adding member tokens to the sealed graph.
+  const enumTokens = parent ? {
+    has: value => parent.enumTokens.has(value) || localTokens.has(value),
+    add: value => localTokens.add(value),
+  } : localTokens;
   const copy = (value, mapType) => copyDeclaration(value, mapType, enumTokens);
   const takeConfig = (type, mapType) => {
     if (type instanceof GraphQLEnumType) rememberEnumTokens(type, enumTokens);
@@ -67,6 +72,9 @@ export const createDeclarationGraph = (assertClean, parent) => {
       throw invalid(`Conflicting declaration for ${type.name}`);
     }
     if (configs.has(type)) return type;
+    if (parent && type instanceof GraphQLScalarType && !specifiedScalarTypes.includes(type)) {
+      throw invalid(`Custom scalar ${type.name} must be declared before sealing`);
+    }
     if (names.has(type.name) && names.get(type.name) !== type) throw invalid(`Conflicting declarations for ${type.name}`);
     if (!constructors.has(type.constructor)) throw invalid(`Unsupported declaration for ${type.name}`);
     names.set(type.name, type);
@@ -137,7 +145,7 @@ export const createDeclarationGraph = (assertClean, parent) => {
     return remap;
   };
   // New declarations belong to this build only. Sealed configs are read-only snapshots.
-  const fork = () => createDeclarationGraph(assertClean, { configs, names });
+  const fork = () => createDeclarationGraph(assertClean, { configs, names, enumTokens });
   return { capture, copy, assertUnchanged, instantiate, fork };
 };
 

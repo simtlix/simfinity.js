@@ -1,7 +1,7 @@
 import { describe, expect, test, vi } from 'vitest';
 import {
   GraphQLBoolean, GraphQLEnumType, GraphQLFloat, GraphQLID, GraphQLList,
-  GraphQLNonNull, GraphQLObjectType, GraphQLString, graphql,
+  GraphQLNonNull, GraphQLObjectType, GraphQLScalarType, GraphQLString, graphql,
 } from 'graphql';
 import { auth, createRuntime } from '../packages/core/src/index.js';
 import { buildClientDescriptor } from '../packages/descriptor/src/index.js';
@@ -117,6 +117,43 @@ describe('late output declarations', () => {
     expect(() => build([{ ...field('x', GraphQLString), binding: 'label', key: 'x' }])).toThrow();
     expect(family.memberFor(base)).toBe(family.base);
     expect((await read(build([field('extra', amount())]), 'extra { unit }')).data.report.extra).toBeNull();
+  });
+
+  test('sealed enum tokens used in extensions keep their original identity in both declaration forms', () => {
+    const token = { state: 'active' };
+    const state = new GraphQLEnumType({ name: 'State', values: { ACTIVE: { value: token } } });
+    const runtime = createRuntime(createOptimisticMemoryAdapter(), { schemaVariants: {
+      Report: { state: { type: state, resolve: () => token } },
+    } });
+    const report = new GraphQLObjectType({
+      name: 'Report', fields: { id: { type: GraphQLID } }, extensions: { preferred: token },
+    });
+    runtime.connect(null, report, 'report', 'reports');
+    const family = runtime.sealSchemaFamily(runtime.createSchema());
+    for (const output of [
+      { owner: 'Report', name: 'choice', binding: 'state', key: 'k' }, field('choice', state, () => token),
+    ]) {
+      const { schema } = family.createVariant({ revision: 'test', fields: [output] });
+      expect(schema.getType('Report').extensions.preferred).toBe(token);
+      expect(schema.getType('State').serialize(schema.getType('Report').extensions.preferred)).toBe('ACTIVE');
+    }
+  });
+
+  test('a custom scalar must be sealed before use even in a nested value', () => {
+    const scalar = new GraphQLScalarType({ name: 'Measure', serialize: String });
+    const { build } = fixture();
+    for (const type of [scalar, new GraphQLObjectType({ name: 'Length', fields: { value: { type: scalar } } })]) {
+      expect(() => build([field('size', type)])).toThrow(expect.objectContaining({
+        extensions: expect.objectContaining({ code: 'INVALID_SCHEMA_VARIANT' }),
+      }));
+    }
+    const runtime = createRuntime(createOptimisticMemoryAdapter(), { schemaVariants: {
+      Report: { size: { type: scalar, resolve: () => 1 } },
+    } });
+    runtime.connect(null, new GraphQLObjectType({ name: 'Report', fields: { id: { type: GraphQLID } } }), 'report', 'reports');
+    const family = runtime.sealSchemaFamily(runtime.createSchema());
+    const member = family.createVariant({ revision: 'one', fields: [field('size', scalar)] });
+    expect(member.schema.getType('Measure').serialize(12)).toBe('12');
   });
 
   test('reserves even unreferenced registered object names and allows sealed leaves', async () => {
