@@ -5088,7 +5088,11 @@ const withSchemaVariants = (api, shared, outputBindings) => {
       }));
       const endpoints = new Set(entries.filter(entry => entry.endpoint).map(entry => entry.gqltype.name));
       family = createOriginalFamily(original, bindings, endpoints, extra => {
-        const remap = declarations.instantiate(extra);
+        const graph = declarations.fork();
+        for (const fields of extra.values()) {
+          for (const field of fields.values()) graph.capture(field.type);
+        }
+        const remap = graph.instantiate(extra);
         const member = createSchemaEnvironment(shared, true);
         for (const entry of entries) {
           member.installRegistration({ ...entry, gqltype: remap(entry.gqltype) });

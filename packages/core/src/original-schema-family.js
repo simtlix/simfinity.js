@@ -51,9 +51,9 @@ const rememberEnumTokens = (type, tokens) => {
 const constructors = new Set([GraphQLObjectType, GraphQLInterfaceType, GraphQLUnionType,
   GraphQLInputObjectType, GraphQLEnumType, GraphQLScalarType]);
 
-export const createDeclarationGraph = (assertClean) => {
-  const configs = new Map();
-  const names = new Map();
+export const createDeclarationGraph = (assertClean, parent) => {
+  const configs = new Map(parent?.configs);
+  const names = new Map(parent?.names);
   const enumTokens = new WeakSet();
   const copy = (value, mapType) => copyDeclaration(value, mapType, enumTokens);
   const takeConfig = (type, mapType) => {
@@ -62,6 +62,10 @@ export const createDeclarationGraph = (assertClean) => {
   };
   const record = (type, added) => {
     if (isListType(type) || isNonNullType(type)) { record(type.ofType, added); return type; }
+    // A sealed object can have storage behavior even if no root reaches it.
+    if (parent?.configs.has(type) && !(type instanceof GraphQLScalarType || type instanceof GraphQLEnumType)) {
+      throw invalid(`Conflicting declaration for ${type.name}`);
+    }
     if (configs.has(type)) return type;
     if (names.has(type.name) && names.get(type.name) !== type) throw invalid(`Conflicting declarations for ${type.name}`);
     if (!constructors.has(type.constructor)) throw invalid(`Unsupported declaration for ${type.name}`);
@@ -106,6 +110,9 @@ export const createDeclarationGraph = (assertClean) => {
       const member = { ...config, extensions: {} };
       if (config.fields) member.fields = () => {
         const fields = copy(config.fields, remap);
+        if (parent && !parent.configs.has(type)) {
+          for (const [name, field] of Object.entries(fields)) field.resolve = bounded(field.type, passive(name));
+        }
         for (const [name, field] of extra.get(type.name) ?? []) {
           if (Object.hasOwn(fields, name)) throw invalid(`Field ${type.name}.${name} already exists`);
           fields[name] = { ...field, type: remap(field.type) };
@@ -129,11 +136,87 @@ export const createDeclarationGraph = (assertClean) => {
     }
     return remap;
   };
-  return { capture, copy, assertUnchanged, instantiate };
+  // New declarations belong to this build only. Sealed configs are read-only snapshots.
+  const fork = () => createDeclarationGraph(assertClean, { configs, names });
+  return { capture, copy, assertUnchanged, instantiate, fork };
 };
 
 const validName = name => typeof name === 'string' && /^[_A-Za-z][_0-9A-Za-z]*$/.test(name) && !name.startsWith('__');
 const configKeys = (value, keys) => plain(value) && Reflect.ownKeys(value).every(key => keys.includes(key));
+
+// Late declarations are output-only values. Validate the whole tree before allocating a member.
+// Count expanded visits as well as distinct names so reusing a child cannot multiply work unboundedly.
+const maxItems = 256;
+const checkDeclarations = base => {
+  const names = new Map();
+  const path = new Set();
+  let visits = 0;
+  let outputs = 0;
+  const visit = (type, depth, inList) => {
+    if (isNonNullType(type)) return visit(type.ofType, depth, inList);
+    if (isListType(type)) {
+      if (inList) throw invalid('A published output path allows only one list');
+      return visit(type.ofType, depth, true);
+    }
+    if (!isNamedType(type) || !validName(type.name)) throw invalid('Expected a named output value');
+    if (++visits > 1024) throw invalid('Published field limit exceeded');
+    const existing = base.getType(type.name);
+    const leaf = type instanceof GraphQLScalarType || type instanceof GraphQLEnumType;
+    if (existing) {
+      if (existing !== type || !leaf) throw invalid(`Conflicting declaration for ${type.name}`);
+      return;
+    }
+    if (specifiedScalarTypes.includes(type)) return;
+    if (names.has(type.name) && names.get(type.name) !== type) throw invalid(`Conflicting declarations for ${type.name}`);
+    names.set(type.name, type);
+    if (names.size > 64) throw invalid('Published type limit exceeded');
+    if (keys(type.extensions).length) throw invalid(`Unexpected output extensions on ${type.name}`);
+    if (type instanceof GraphQLEnumType) {
+      const values = type.getValues();
+      if (values.length > 256) throw invalid('Published enum limit exceeded');
+      if (!values.length || values.some(value => !validName(value.name) || keys(value.extensions).length)) {
+        throw invalid(`Expected plain enum values on ${type.name}`);
+      }
+    }
+    if (leaf) return;
+    if (!(type instanceof GraphQLObjectType) || type.isTypeOf || type.getInterfaces().length || path.has(type)) {
+      throw invalid(`Expected an acyclic value object for ${type.name}`);
+    }
+    if (depth === 4) throw invalid('Published object depth limit exceeded');
+    path.add(type);
+    const fields = Object.values(type.getFields());
+    if (!fields.length) throw invalid(`Empty output object ${type.name}`);
+    for (const field of fields) {
+      if (!validName(field.name) || field.args.length || field.resolve || field.subscribe || keys(field.extensions).length) {
+        throw invalid(`Expected a passive value field at ${type.name}.${field.name}`);
+      }
+      visit(field.type, depth + 1, inList);
+    }
+    path.delete(type);
+  };
+  return type => {
+    if (++outputs > 256) throw invalid('Published output limit exceeded');
+    if (isNonNullType(type)) throw invalid('Expected a nullable published output');
+    visit(type, 0, false);
+  };
+};
+
+const bounded = (type, resolve) => {
+  if (!isListType(isNonNullType(type) ? type.ofType : type)) return resolve;
+  return async (...args) => {
+    const value = await resolve(...args);
+    if (value != null && (!Array.isArray(value) || value.length > maxItems)) {
+      throw invalid('Expected a published list within the item limit');
+    }
+    return value;
+  };
+};
+
+// The GraphQL default resolver invokes functions. A value projection only exposes own data.
+const passive = name => source => {
+  const property = Object.getOwnPropertyDescriptor(source, name);
+  return property && typeof property.value !== 'function' ? property.value : undefined;
+};
 
 export const captureOutputBindings = (declarations, bindings) => {
   if (!plain(bindings)) throw invalid('schemaVariants requires a published output binding map');
@@ -167,18 +250,24 @@ export const createOriginalFamily = (base, bindings, endpoints, build) => {
       if (!configKeys(manifest, ['revision', 'fields']) || typeof manifest.revision !== 'string'
         || !manifest.revision || !Array.isArray(manifest.fields)) throw invalid('Expected a revision and an output field list');
       const extra = new Map();
+      const check = checkDeclarations(base);
       for (const field of manifest.fields) {
-        if (!configKeys(field, ['owner', 'name', 'binding', 'key']) || !validName(field.name)
-          || typeof field.key !== 'string' || !field.key) throw invalid('Invalid published field declaration');
-        const { owner, name, key } = field;
-        const binding = bindings.get(owner)?.get(field.binding);
-        if (!binding || !endpoints.has(owner) || !base.getType(owner)) throw invalid(`Unknown published output owner or binding: ${owner}`);
+        if (!plain(field) || !validName(field.name)) throw invalid('Invalid published field declaration');
+        const { owner, name } = field;
+        if (!endpoints.has(owner) || !base.getType(owner)) throw invalid(`Unknown published output owner: ${owner}`);
         const fields = extra.get(owner) ?? new Map();
         if (Object.hasOwn(base.getType(owner).getFields(), name) || fields.has(name)) throw invalid(`Field ${owner}.${name} already exists`);
-        fields.set(name, {
-          type: binding.type, extensions: { virtual: { mcp: false } },
-          resolve: (source, args, context, info) => binding.resolve(source, args, context, info, key),
-        });
+        let output;
+        if (configKeys(field, ['owner', 'name', 'binding', 'key']) && typeof field.key === 'string' && field.key) {
+          const binding = bindings.get(owner)?.get(field.binding);
+          if (!binding) throw invalid(`Unknown published output owner or binding: ${owner}`);
+          const { key } = field;
+          output = { type: binding.type, resolve: (source, args, context, info) => binding.resolve(source, args, context, info, key) };
+        } else if (configKeys(field, ['owner', 'name', 'type', 'resolve']) && typeof field.resolve === 'function') {
+          check(field.type);
+          output = { type: field.type, resolve: bounded(field.type, field.resolve) };
+        } else throw invalid('Invalid published field declaration');
+        fields.set(name, { ...output, extensions: { virtual: { mcp: false } } });
         extra.set(owner, fields);
       }
       return issue(build(extra), manifest.revision);

@@ -69,7 +69,7 @@ Type registrations and middleware belong to the selected runtime instance. The d
 
 ### Original schema families
 
-An application can publish a nullable, named output field while requests on an earlier schema finish. Opt in when constructing the runtime and register the output bindings before connecting the entities. Each binding fixes the field's scalar or enum type and its resolver. The manifest selects a binding and supplies a stable application key. The option is available through `createRuntime` from `@simtlix/simfinity-core` with an engine adapter such as `createMongoAdapter()`. The package-root facades and `createPostgres()` do not accept it yet.
+An application can publish a nullable, named output field while requests on an earlier schema finish. Opt in when constructing the runtime. For fixed bindings, register them before connecting the entities. Each binding fixes the field's scalar or enum type and its resolver. The manifest selects a binding and supplies a stable application key. The option is available through `createRuntime` from `@simtlix/simfinity-core` with an engine adapter such as `createMongoAdapter()`. The package-root facades and `createPostgres()` do not accept it yet.
 
 ```javascript
 import { GraphQLFloat } from 'graphql';
@@ -98,7 +98,37 @@ const descriptor = buildClientDescriptor(member.schema);
 
 The runtime captures the reachable application declarations at registration. Declare relationship targets and field thunks before registering them. Build the base once. Each member has fresh application types and generated roots, inputs and reference resolvers. Storage preparation and model creation run once for the base. The adapter stays bound to those registrations and models. A member can therefore publish only virtual outputs with the same storage layout. Building it reuses the transaction driver and adds no mutation inputs, filters or sort keys.
 
-Published bindings currently accept nullable scalars and enums. A multi-select needs a typed list. Structured money, file and reference values need named GraphQL output types. Supporting these shapes requires a later extension to the binding contract after host integration. A generic JSON scalar would lose their selection and validation semantics.
+For definitions that change after startup, opt in with `schemaVariants: {}` or keep the existing binding map. Trusted server code can declare an output directly when it builds a member. Supply the complete set of published fields for that revision. A new revision can omit a field, replace its type or use different enum values under the same type name.
+
+```javascript
+import { GraphQLEnumType, GraphQLList, GraphQLObjectType, GraphQLString } from 'graphql';
+
+function publish(revision, allowedCodes) {
+  const code = new GraphQLEnumType({
+    name: 'RegionCode',
+    values: Object.fromEntries(allowedCodes.map(name => [name, {}])),
+  });
+  const duration = new GraphQLObjectType({
+    name: 'Duration',
+    fields: { value: { type: GraphQLFloat }, unit: { type: GraphQLString } },
+  });
+  return family.createVariant({
+    revision,
+    fields: [
+      { owner: 'Serie', name: 'regions', type: new GraphQLList(code),
+        resolve: (serie, _args, ctx) => ctx.allowedRegions.load(serie.id) },
+      { owner: 'Serie', name: 'duration', type: duration,
+        resolve: (serie, _args, ctx) => ctx.duration.load(serie.id) },
+    ],
+  });
+}
+```
+
+Build and protect a member before routing new requests to it. In-flight requests can finish on their original without stopping the runtime. A failed build issues no member. The core holds no current-revision pointer. Only include types, descriptions and options the audience may discover. Never accept resolver code from clients. Install a rule for each published field and each selected property of a value object under default denial. The owner must authorize returned values, including each list item.
+
+Direct declarations take a nullable scalar, enum, passive object or list. An object exposes its own data properties. It cannot add resolvers, arguments, storage relationships, interfaces, executable extensions or cycles. Accessors and methods are ignored. Sealed scalar and enum declarations can be reused by identity. Registered objects remain reserved. Declare a fresh value type when its shape changes and share a single instance per name within the member.
+
+A member allows 256 direct outputs, 64 new named types, 1,024 field visits across expanded paths, four object levels, 256 values per new enum and one list per path. List elements and nested properties can be non-null. A list resolver must return an array of at most 256 items or a permitted null value. An oversized result produces a field error without truncation. Invalid declarations fail with `INVALID_SCHEMA_VARIANT`. The existing binding/key form remains available for predeclared scalars and enums.
 
 Select one issued member for a request. Pass its exact schema to GraphQL validation, execution and the [client descriptor](../reference/client-descriptor). `family.memberFor(schema)` returns the issued member for that object, including the base (revision `null`). The application owns the meaning, routing and retention of revision labels and installs its authorization rules, including rules for published fields, on each original before serving it. An issued member establishes its family identity only. Resolver callbacks keep their original closures and should use request context for request-specific data. For a union or interface, return the concrete type name from `resolveType` (for example, `value => value.kind` when `kind` holds that name). GraphQL resolves the name against the executing member; a callback that captures a base type object keeps that original pointer.
 

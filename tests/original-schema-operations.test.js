@@ -61,6 +61,40 @@ async function run(schema, source, contextValue = {}) {
 }
 
 describe('ordinary operations on retained original schemas', () => {
+  test('a pending query completes on its own original after the output definition changes', async () => {
+    const adapter = createOptimisticMemoryAdapter();
+    const runtime = createRuntime(adapter, { schemaVariants: {} });
+    runtime.connect(null, new GraphQLObjectType({ name: 'Record', fields: { id: { type: GraphQLID } } }), 'record', 'records');
+    adapter.seed('Record', { _id: '1' });
+    const family = runtime.sealSchemaFamily(runtime.createSchema());
+    const issue = (revision, type, resolve) => family.createVariant({
+      revision, fields: [{ owner: 'Record', name: 'value', type, resolve }],
+    }).schema;
+    let enter, release;
+    const entered = new Promise(resolve => { enter = resolve; });
+    const paused = new Promise(resolve => { release = resolve; });
+    const observed = [];
+    const first = issue('r1', GraphQLFloat, async (_row, _args, _ctx, info) => {
+      enter();
+      await paused;
+      observed.push(info.schema);
+      return 0;
+    });
+    const read = schema => run(schema, '{ record(id:"1") { value } }');
+    const pending = read(first);
+    await entered;
+    const second = issue('r2', GraphQLString, (_row, _args, _ctx, info) => {
+      observed.push(info.schema);
+      return 'current';
+    });
+    expect(await read(second)).toEqual({ record: { value: 'current' } });
+    release();
+    expect(await pending).toEqual({ record: { value: 0 } });
+    expect(observed[0]).toBe(second);
+    expect(observed[1]).toBe(first);
+    expect(family.base.schema.getType('Record').getFields().value).toBeUndefined();
+  });
+
   test('copies the declared graph and resolves named targets on the executing original', async () => {
     const f = fixture();
     const query = '{ lines(sort:{terms:[{field:"group.name",order:ASC}]}) { id group { name } } }';
