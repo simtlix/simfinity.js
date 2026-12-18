@@ -11,6 +11,14 @@ import library from '../../package.json';
 
 This documentation covers Simfinity.js **{{ library.version }}**, for **MongoDB and PostgreSQL**. All seven packages, including the JavaScript client, are versioned together (see the [client guide](../guide/client)).
 
+## Upgrade to 3.22.0
+
+Version 3.22.0 extends [original schema families](../guide/schema#original-schema-families) for [#230](https://github.com/simtlix/simfinity.js/issues/230). With `createRuntime(adapter, { schemaVariants: {} })`, trusted code can pass `{ owner, name, type, resolve }` to `family.createVariant` after sealing. The existing `binding` and `key` form still works. Use the same runtime and supply the complete set of published outputs for each revision.
+
+- New declarations can use built-in or previously sealed scalars, enums, bounded lists and passive value objects. The new `DeclaredOutputField` type describes the direct form. The schema guide lists the limits.
+- The host selects and protects each original, supplies authorized values and rebuilds its descriptor. Hold the previous original until its requests finish. Build outside request processing because schema construction is synchronous.
+- These are nullable, virtual outputs. Generated writes, filters, sort keys, storage models and adapter setup are unchanged. No database migration or new dependency is required. The opt-in stays on the core runtime.
+
 ## Upgrade to 3.21.0
 
 Version 3.21.0 implements [#226](https://github.com/simtlix/simfinity.js/issues/226). It adds [original schema families](../guide/schema#original-schema-families) to `@simtlix/simfinity-core`. `createRuntime(adapter, { schemaVariants })` captures output bindings before the entities are registered. `runtime.sealSchemaFamily(base)` then returns a family whose `createVariant()` builds members on the base's prepared models. Each member publishes nullable scalar or enum virtual outputs.
