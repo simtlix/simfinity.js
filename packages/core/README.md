@@ -42,6 +42,8 @@ simfinity.connect(null, BookType, 'book', 'books');
 const schema = simfinity.createSchema();
 ```
 
+With `createRuntime(adapter, { schemaVariants: {} })`, each variant preserves the base type and validation of existing scalars. A field validated against `GraphQLString` still accepts text filters such as `ILIKE`.
+
 | Area | Functions | Reference |
 | --- | --- | --- |
 | Registration and schema | `connect`, `addNoEndpointType`, `createSchema` | [connect](https://simtlix.github.io/simfinity.js/reference/api.html#connect), [createSchema](https://simtlix.github.io/simfinity.js/reference/api.html#createschema) |
