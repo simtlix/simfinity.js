@@ -98,6 +98,8 @@ const descriptor = buildClientDescriptor(member.schema);
 
 The runtime captures the reachable application declarations at registration. Declare relationship targets and field thunks before registering them. Build the base once. Each member has fresh application types and generated roots, inputs and reference resolvers. Storage preparation and model creation run once for the base. The adapter stays bound to those registrations and models. A member can therefore publish only virtual outputs with the same storage layout. Building it reuses the transaction driver and adds no mutation inputs, filters or sort keys.
 
+Each member preserves the base type and coercion rules of [validated scalars](../reference/scalars). For example, a field that requires a complete email address on input still accepts a fragment such as `"example"` in an `ILIKE` filter. The client descriptor reports `String` as its base scalar in every revision.
+
 For definitions that change after startup, opt in with `schemaVariants: {}` or keep the existing binding map. Trusted server code can declare an output directly when it builds a member. Supply the complete set of published fields for that revision. A new revision can omit a field, replace its type or use different enum values under the same type name.
 
 ```javascript

@@ -4,6 +4,7 @@ import {
   isSpecifiedScalarType, specifiedScalarTypes,
 } from 'graphql';
 import SimfinityError from './errors/simfinity.error.js';
+import { copyValidatedBase } from './scalars/factory.js';
 
 const invalid = (reason) => new SimfinityError(reason, 'INVALID_SCHEMA_VARIANT', 400);
 const plain = (value) => value != null && typeof value === 'object'
@@ -63,7 +64,22 @@ export const createDeclarationGraph = (assertClean, parent) => {
   const copy = (value, mapType) => copyDeclaration(value, mapType, enumTokens);
   const takeConfig = (type, mapType) => {
     if (type instanceof GraphQLEnumType) rememberEnumTokens(type, enumTokens);
-    return copy(type.toConfig(), mapType);
+    const config = copy(type.toConfig(), mapType);
+    // graphql-js omits baseScalarType. Keep private links outside the named graph, since
+    // even the public scalar's own name may also be the name of its coercion base.
+    if (type instanceof GraphQLScalarType && type.baseScalarType) {
+      config.baseScalarType = type.baseScalarType;
+      config.scalarBases = [];
+      const seen = new Set([type]);
+      for (let base = type.baseScalarType; base instanceof GraphQLScalarType && base.baseScalarType; base = base.baseScalarType) {
+        if (seen.has(base)) break;
+        seen.add(base);
+        const declaration = copy(base.toConfig(), child => child);
+        declaration.baseScalarType = base.baseScalarType;
+        config.scalarBases.push([base, declaration]);
+      }
+    }
+    return config;
   };
   const record = (type, added) => {
     if (isListType(type) || isNonNullType(type)) { record(type.ofType, added); return type; }
@@ -107,13 +123,21 @@ export const createDeclarationGraph = (assertClean, parent) => {
 
   const instantiate = (extra) => {
     const types = new Map();
+    // Intermediate scalars need member-local links even when only the outer scalar is
+    // exposed. Declared types take precedence and private terminal bases keep identity.
+    const memberConfigs = new Map(configs);
+    for (const config of configs.values()) {
+      for (const [base, declaration] of config?.scalarBases ?? []) {
+        if (!memberConfigs.has(base)) memberConfigs.set(base, declaration);
+      }
+    }
     const remap = (type) => {
       if (isListType(type)) return new GraphQLList(remap(type.ofType));
       if (isNonNullType(type)) return new GraphQLNonNull(remap(type.ofType));
       if (!types.has(type)) throw invalid(`Type ${type.name} is outside the sealed declaration graph`);
       return types.get(type);
     };
-    for (const [type, config] of configs) {
+    for (const [type, config] of memberConfigs) {
       if (config === null) { types.set(type, type); continue; }
       const member = { ...config, extensions: {} };
       if (config.fields) member.fields = () => {
@@ -131,13 +155,20 @@ export const createDeclarationGraph = (assertClean, parent) => {
       if (config.types) member.types = () => config.types.map(remap);
       if (config.values) member.values = Object.fromEntries(Object.entries(config.values)
         .map(([name, entry]) => [name, { ...entry, extensions: {} }]));
-      types.set(type, new type.constructor(member));
+      // Private scalar subclasses may have application-specific constructor arguments.
+      const Constructor = configs.has(type) ? type.constructor : GraphQLScalarType;
+      types.set(type, new Constructor(member));
     }
     // Metadata can also point to application types. Resolve it only after every shell exists.
-    for (const [type, config] of configs) {
+    const mapBase = base => types.get(base) ?? base;
+    for (const [type, config] of memberConfigs) {
       if (!config) continue;
       const member = types.get(type);
-      member.extensions = copy(config.extensions, remap);
+      member.extensions = copy(config.extensions, configs.has(type) ? remap : mapBase);
+      if (type instanceof GraphQLScalarType) {
+        if (config.baseScalarType) member.baseScalarType = mapBase(config.baseScalarType);
+        copyValidatedBase(type, member, mapBase);
+      }
       if (config.values) {
         for (const entry of member.getValues()) entry.extensions = copy(config.values[entry.name].extensions, remap);
       }

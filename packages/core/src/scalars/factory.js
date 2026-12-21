@@ -8,6 +8,18 @@ const validatedBases = new WeakMap();
 // decides the output. Not exported; Symbol.for gives both packages the same key.
 const VALIDATED_SCALAR_BASE = Symbol.for('simfinity.validatedScalarBase');
 
+const setValidatedBase = (scalar, base) => {
+  validatedBases.set(scalar, base);
+  Object.defineProperty(scalar, VALIDATED_SCALAR_BASE, { value: base });
+};
+
+// Rebuilt scalars retain their original coercion callbacks. Only factory scalars carry
+// this additional link, independently of any writable baseScalarType storage hint.
+export const copyValidatedBase = (source, target, mapBase) => {
+  const base = validatedBases.get(source);
+  if (base) setValidatedBase(target, mapBase(base));
+};
+
 // Follow validated-scalar chains to the scalar that defines the literal syntax. Any other scalar is the root, even
 // with a hand-set `baseScalarType` storage hint, because its own parseLiteral decides which literals it takes.
 const findRootScalar = (scalarType) => {
@@ -72,7 +84,6 @@ export function createValidatedScalar(name, description, baseScalarType, validat
   });
 
   scalar.baseScalarType = baseScalarType;
-  validatedBases.set(scalar, baseScalarType);
-  Object.defineProperty(scalar, VALIDATED_SCALAR_BASE, { value: baseScalarType });
+  setValidatedBase(scalar, baseScalarType);
   return scalar;
 }
