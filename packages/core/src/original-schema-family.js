@@ -74,7 +74,9 @@ export const createDeclarationGraph = (assertClean, parent) => {
       for (let base = type.baseScalarType; base instanceof GraphQLScalarType && base.baseScalarType; base = base.baseScalarType) {
         if (seen.has(base)) break;
         seen.add(base);
-        config.scalarBases.push([base, { ...base.toConfig(), baseScalarType: base.baseScalarType }]);
+        const declaration = copy(base.toConfig(), child => child);
+        declaration.baseScalarType = base.baseScalarType;
+        config.scalarBases.push([base, declaration]);
       }
     }
     return config;
@@ -153,14 +155,16 @@ export const createDeclarationGraph = (assertClean, parent) => {
       if (config.types) member.types = () => config.types.map(remap);
       if (config.values) member.values = Object.fromEntries(Object.entries(config.values)
         .map(([name, entry]) => [name, { ...entry, extensions: {} }]));
-      types.set(type, new type.constructor(member));
+      // Private scalar subclasses may have application-specific constructor arguments.
+      const Constructor = configs.has(type) ? type.constructor : GraphQLScalarType;
+      types.set(type, new Constructor(member));
     }
     // Metadata can also point to application types. Resolve it only after every shell exists.
     const mapBase = base => types.get(base) ?? base;
     for (const [type, config] of memberConfigs) {
       if (!config) continue;
       const member = types.get(type);
-      member.extensions = copy(config.extensions, remap);
+      member.extensions = copy(config.extensions, configs.has(type) ? remap : mapBase);
       if (type instanceof GraphQLScalarType) {
         if (config.baseScalarType) member.baseScalarType = mapBase(config.baseScalarType);
         copyValidatedBase(type, member, mapBase);

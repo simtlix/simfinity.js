@@ -145,6 +145,41 @@ describe('validated scalars on original schema variants', () => {
     }
   });
 
+  test('snapshots private extensions without requiring their type hints to be registered', () => {
+    const inner = createValidatedScalar('Inner', 'Inner', GraphQLString, () => {});
+    inner.extensions.hint = { type: GraphQLInt, text: 'original' };
+    const outer = createValidatedScalar('Outer', 'Outer', inner, () => {});
+    const runtime = createRuntime({}, { schemaVariants: {} });
+    runtime.registerCustomQuery('label', 'A label', null, outer, () => 'Row');
+    const family = runtime.sealSchemaFamily(runtime.createSchema());
+    inner.extensions.hint.text = 'changed';
+    const hint = revision => family.createVariant({ revision, fields: [] }).schema
+      .getType(outer.name).baseScalarType.extensions.hint;
+    const first = hint('first');
+    expect(first.text).toBe('original');
+    expect(first.type).toBe(GraphQLInt);
+    first.text = 'edited';
+    expect(hint('second').text).toBe('original');
+    expect(inner.extensions.hint.text).toBe('changed');
+  });
+
+  test('rebuilds private links without invoking application-specific scalar constructors', () => {
+    class PrivateScalar extends GraphQLScalarType {
+      constructor(name) {
+        super({ name, serialize: value => value.toUpperCase() });
+        this.baseScalarType = GraphQLString;
+      }
+    }
+    const inner = new PrivateScalar('Inner');
+    const outer = createValidatedScalar('Outer', 'Outer', inner, () => {});
+    const { schemas } = fixture({ outer: { type: outer } });
+    for (const schema of schemas) {
+      const member = schema.getType(outer.name).baseScalarType;
+      expect(member.baseScalarType).toBe(GraphQLString);
+      expect(member.serialize('row')).toBe('ROW');
+    }
+  });
+
   test('preserves cyclic hints for model rejection and descriptor cycle detection', () => {
     const label = new GraphQLScalarType({ name: 'Circular' });
     const other = new GraphQLScalarType({ name: 'Other' });
