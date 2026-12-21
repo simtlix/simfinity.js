@@ -11,6 +11,12 @@ import library from '../../package.json';
 
 This documentation covers Simfinity.js **{{ library.version }}**, for **MongoDB and PostgreSQL**. All seven packages, including the JavaScript client, are versioned together (see the [client guide](../guide/client)).
 
+## Upgrade to 3.22.1
+
+Version 3.22.1 fixes [#232](https://github.com/simtlix/simfinity.js/issues/232) in [original schema families](../guide/schema#original-schema-families). Rebuilding a variant could drop the base type of a validated scalar, even when the revision added no fields. An `ILIKE` filter on a validated String then failed before reaching the adapter.
+
+Variants now retain scalar coercion, validation and base types for filters, field comparisons, client descriptors and MCP schemas. Upgrade the Simfinity packages together, restart the runtime and rebuild the variants and their descriptors. No database migration is required.
+
 ## Upgrade to 3.22.0
 
 Version 3.22.0 extends [original schema families](../guide/schema#original-schema-families) for [#230](https://github.com/simtlix/simfinity.js/issues/230). With `createRuntime(adapter, { schemaVariants: {} })`, trusted code can pass `{ owner, name, type, resolve }` to `family.createVariant` after sealing. The existing `binding` and `key` form still works. Use the same runtime and supply the complete set of published outputs for each revision.
