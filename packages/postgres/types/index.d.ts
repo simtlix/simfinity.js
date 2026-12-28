@@ -24,6 +24,9 @@ export type {
   AuthSchemaPlugin,
   ConcurrencyDeclaration,
   CreateSchemaOptions,
+  EntityChangeKind,
+  EntityChangeOptions,
+  EntityChangeTransport,
   EntityController,
   EnvelopSchemaPlugin,
   FieldValidations,
@@ -305,6 +308,7 @@ export function createPostgres(options?: PostgresConfiguration): PostgresRuntime
  */
 export function caseFoldExpression(sqlExpression: string): string;
 export const configureAfterCommit: PostgresRuntime['configureAfterCommit'];
+export const configureEntityChanges: PostgresRuntime['configureEntityChanges'];
 export const configure: PostgresRuntime['configure'];
 export const connect: PostgresRuntime['connect'];
 export const addNoEndpointType: PostgresRuntime['addNoEndpointType'];

@@ -27,6 +27,7 @@ const reportFailure = (typeName, operation, callbackName) => {
 
 export const createAfterCommit = (adapter) => {
   let onError;
+  let publisher;
   const warned = new Set();
   const configure = (options = {}) => {
     if (!options || typeof options !== 'object' || Array.isArray(options)
@@ -37,26 +38,46 @@ export const createAfterCommit = (adapter) => {
     }
     onError = options.onError;
   };
+  const assertSupported = () => {
+    if (typeof adapter.enqueueAfterCommit !== 'function') {
+      throw new SimfinityError('The adapter does not support after-commit callbacks', 'UNSUPPORTED_AFTER_COMMIT', 500);
+    }
+  };
+  const setPublisher = (publish, report) => {
+    assertSupported();
+    publisher = { publish, report };
+  };
   const validate = (controller) => {
+    if (publisher) assertSupported();
     for (const name of Object.values(callbackNames)) {
       const callback = controller?.[name];
       if (callback == null) continue;
       if (typeof callback !== 'function') {
         throw new SimfinityError(`${name} must be a function`, 'INVALID_CONTROLLER', 400);
       }
-      if (typeof adapter.enqueueAfterCommit !== 'function') {
-        throw new SimfinityError('The adapter does not support after-commit callbacks', 'UNSUPPORTED_AFTER_COMMIT', 500);
-      }
+      assertSupported();
     }
   };
   const queue = ({ typeName, controller, operation, record, args, context, session, action }) => {
     const callbackName = callbackNames[operation];
     const callback = controller?.[callbackName];
-    if (!callback || record == null) return;
+    const changes = publisher;
+    if ((!callback && !changes) || record == null) return;
     validate(controller);
     const reporter = onError;
     let payload;
     const accepted = adapter.enqueueAfterCommit(session, async () => {
+      // One confirmed job per operation. Isolate the publisher's copy from the controller
+      // even if a custom scalar can no longer be inspected after commit.
+      if (changes) {
+        try {
+          if (Object.hasOwn(payload, 'error')) throw payload.error;
+          changes.publish({ typeName, operation, record: callback ? snapshot(payload.record) : payload.record, context });
+        } catch (error) {
+          changes.report(error, 'publish');
+        }
+      }
+      if (!callback) return;
       try {
         let values = [payload.record, context];
         if (operation === 'save') values = [payload.record, payload.args, context];
@@ -73,11 +94,18 @@ export const createAfterCommit = (adapter) => {
       }
     });
     if (accepted) {
-      payload = { record: snapshot(adapter.toObject(record)), args: operation === 'save' ? snapshot(args) : undefined };
+      try {
+        payload = { record: snapshot(adapter.toObject(record)), args: callback && operation === 'save' ? snapshot(args) : undefined };
+      } catch (error) {
+        // Preserve required controller capture semantics. A best-effort publication alone
+        // must not abort the write or report a failed attempt that later rolls back.
+        if (callback) throw error;
+        payload = { error };
+      }
     } else if (!warned.has(typeName)) {
       warned.add(typeName);
       try { console.warn(`After-commit callbacks for ${typeName} skipped: this adapter does not own the transaction`); } catch { /* Best effort. */ }
     }
   };
-  return { configure, validate, queue };
+  return { configure, validate, queue, setPublisher };
 };

@@ -55,6 +55,7 @@ For builds and hosting, see the [website maintainer guide](docs/.vitepress/READM
 - [Controllers & Lifecycle Hooks](#️-controllers--lifecycle-hooks)
   - [Hook Parameters](#hook-parameters)
   - [After-commit callbacks](#after-commit-callbacks)
+  - [Entity change subscriptions](#entity-change-subscriptions)
 - [Query Scope](#-query-scope)
   - [Overview](#overview)
   - [Defining Scope](#defining-scope)
@@ -255,7 +256,7 @@ const schema = simfinity.createSchema(
   includedQueryTypes,     // Optional: Array of types to include in queries
   includedMutationTypes,  // Optional: Array of types to include in mutations
   includedCustomMutations, // Optional: Array of custom mutation names to include
-  { includedCustomQueries, transaction } // Optional: Options object; custom query names to include and the transaction mutation
+  { includedCustomQueries, transaction, entityChanges } // Optional schema options
 );
 ```
 
@@ -1682,6 +1683,21 @@ simfinity.configureAfterCommit({
 Register `controller` with `connect()`; `notifications` and `monitoring` are application services. A queue belongs to one transaction attempt, and only the confirmed attempt dispatches. Children precede their parent; callbacks are serial and awaited after cleanup is attempted. Callback failures are reported independently and never fail the committed mutation or retry its writes. Records are detached plain operation results, with ordinary objects/arrays/Dates copied and opaque scalar instances preserved. Context retains its original identity. No session is passed.
 
 Lifecycle writes in registered mutations or SQL's `withTransaction()` join the owner's queue. Native externally owned sessions have no observed commit: callbacks are skipped with a warning. Cleanup failures after commit retain their existing rejection behavior while confirmed callbacks still run. No callback is a durable delivery or exactly-once guarantee; use an outbox and worker when delivery must survive process failure. See the [full contract](docs/guide/controllers.md#after-commit-callbacks) and [configuration API](docs/reference/api.md#configureaftercommit).
+
+### Entity change subscriptions
+
+On MongoDB and PostgreSQL, configure an application-owned fanout transport once per runtime. The existing after-commit callbacks publish best-effort notifications for confirmed writes, including nested operations. Enable the generated subscription on the schemas that serve clients.
+
+```javascript
+simfinity.configureEntityChanges({ namespace, revision, transport, partition, refresh, onError });
+const schema = simfinity.createSchema(null, null, null, { entityChanges: true });
+```
+
+```graphql
+subscription { entityChanged(entityType: "Serie") }
+```
+
+The result is only `CREATED`, `UPDATED` (including state transitions) or `DELETED`. Refetch the authorized list on every signal and reconnect. The native auth plugin, current identity and schema revision, and generated list visibility checks are required. This first implementation supports bounded views of up to 999 visible rows at the default page limit. See the [contract and configuration](docs/guide/entity-changes.md) and [two-process transport example](examples/entity-changes/README.md).
 
 ### Using Context in Controllers
 
@@ -4710,7 +4726,7 @@ Creates the final GraphQL schema with all connected types.
 - `includedQueryTypes` (array, optional): Limit query types to include
 - `includedMutationTypes` (array, optional): Limit mutation types to include  
 - `includedCustomMutations` (array, optional): Limit custom mutations to include
-- `options` (object, optional): `{ includedCustomQueries, transaction }`. `includedCustomQueries` lists the registered custom query names to include: omitted or `null` includes all, `[]` includes none, and unregistered names are ignored. Since 3.16.0, `transaction: { name?, types }` adds the [transaction mutation](#transaction-mutation) over the generated mutations of `types`, and requires the adapter to implement `assertTransactionModels` (`TRANSACTION_UNSUPPORTED` otherwise). A value that is not a plain object, such as an array, and any other key throw `INVALID_SCHEMA_OPTIONS` (500); an invalid `transaction` option throws it too: its shape, `name` and `types`, a `name` that collides with a registered mutation or with a root name the included types can generate, and the lack of an included endpoint type fail before any model is prepared, and only a collision with the built schema (the name against the roots actually built, or a derived type name that is already taken) and the lack of any operation left in it fail once the models are prepared
+- `options` (object, optional): `{ includedCustomQueries, transaction, entityChanges }`. Set `entityChanges: true` to expose [entity change subscriptions](#entity-change-subscriptions) on a configured runtime. `includedCustomQueries` lists the registered custom query names to include: omitted or `null` includes all, `[]` includes none, and unregistered names are ignored. Since 3.16.0, `transaction: { name?, types }` adds the [transaction mutation](#transaction-mutation) over the generated mutations of `types`, and requires the adapter to implement `assertTransactionModels` (`TRANSACTION_UNSUPPORTED` otherwise). A value that is not a plain object, such as an array, and any other key throw `INVALID_SCHEMA_OPTIONS` (500); an invalid `transaction` option throws it too: its shape, `name` and `types`, a `name` that collides with a registered mutation or with a root name the included types can generate, and the lack of an included endpoint type fail before any model is prepared, and only a collision with the built schema (the name against the roots actually built, or a derived type name that is already taken) and the lack of any operation left in it fail once the models are prepared
 
 **Returns:**
 - `GraphQLSchema`: The complete GraphQL schema

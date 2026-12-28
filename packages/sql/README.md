@@ -48,7 +48,7 @@ await simfinity.initializeDatabase({ mode: 'create' });
 // Serve schema. The application owns the pool and calls pool.end() at shutdown.
 ```
 
-The runtime exposes the same registration, schema and server-side API as the database packages. See [Create a runtime](https://simtlix.github.io/simfinity.js/guide/sql-plugins.html#create-a-runtime).
+The runtime exposes the same registration, schema and server-side API as the database packages. This includes [entity change subscriptions](https://simtlix.github.io/simfinity.js/guide/entity-changes.html) through `configureEntityChanges` with an application-owned transport. See [Create a runtime](https://simtlix.github.io/simfinity.js/guide/sql-plugins.html#create-a-runtime).
 
 ## Plan a relational schema
 

@@ -141,6 +141,10 @@ Use `examples/barber/README.md` for the Compose and seed commands. Shared HTTP a
 
 These checks mutate data. Use the isolated example Compose projects or a disposable database; never target a user's existing demo or production database. Keep generated PostgreSQL SDL/SQL/FK exports in ignored `examples/barber/postgres/generated/` and keep credentials, uploads and build output out of Git. See `simfinity-barber-examples.mdc` for the example boundaries.
 
+## Entity change subscriptions
+
+`tests/entity-changes.test.js` exercises native GraphQL subscriptions and schema identity, authorization, membership and cancellation. The after-commit suites check publication. With disposable PostgreSQL and replica-set MongoDB URIs, `tests/integration/entity-changes-fanout.test.js` runs two API processes with each persistence engine and the external adapter under `examples/entity-changes/`.
+
 ## Committed controller callbacks
 
 `tests/transaction-callbacks.test.js` checks per-attempt queues; `tests/after-commit-transactions.test.js` checks MongoDB/SQL retries, uncertainty, rollback and cleanup failures; `tests/after-commit.test.js` checks core callbacks, ordering, snapshots, context and error isolation. `tests/integration/after-commit.test.js` exercises MongoDB off/transactional integrity and PostgreSQL with disposable URI fixtures, independent committed reads, legacy rollback, retries, external sessions and a one-client SQL pool. Callback assertions are collected through `configureAfterCommit({ onError })` and checked after each test, so swallowed callback failures cannot hide an assertion failure.

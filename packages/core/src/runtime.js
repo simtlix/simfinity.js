@@ -6,6 +6,8 @@ import {
   configureMutationLimits, getMaxNestedOperations, getMaxTransactionOperations, nestedOperationsExceededError,
   transactionOperationsExceededError,
 } from './mutation-limits.js';
+import { createEntityChanges } from './entity-changes.js';
+import { registerChangeField } from './auth/entity-changes.js';
 import { createAfterCommit } from './after-commit.js';
 import {
   GraphQLObjectType, GraphQLString, GraphQLID, GraphQLSchema, GraphQLList,
@@ -381,8 +383,9 @@ const buildSchemaConfig = (query, mutation) => {
 // construction that fails puts the previous metadata types back, so only a schema that exists fixes
 // the names. With `reserveVersionTypeNames`, for a schema with protected types, an application type
 // named RecordVersion or RecordVersionRef fails, even one that only an input field reaches.
-const constructSchema = (query, mutation, reserveVersionTypeNames = false) => {
+const constructSchema = (query, mutation, reserveVersionTypeNames = false, subscription) => {
   const config = buildSchemaConfig(query, mutation);
+  if (subscription) config.subscription = subscription;
   const roots = Object.values(config);
   const clash = fieldMetadataClash(roots);
   if (clash && fieldMetadataNamesFixed()) throw reservedTypeNameError(clash);
@@ -618,8 +621,10 @@ const runtimeState = (adapter) => {
   const writeFeatures = resolveWriteFeatures(adapter.writeFeatures);
 
   const stateValue = adapter.stateValue || ((state) => state.name);
+  const afterCommit = createAfterCommit(adapter);
   return { adapter, supportedOperators, supportsReferenceEmptiness, supportsQuantifiers, supportsValuePath,
-    supportsElementFrames, supportsEveryOperator, writeFeatures, stateValue, afterCommit: createAfterCommit(adapter),
+    supportsElementFrames, supportsEveryOperator, writeFeatures, stateValue, afterCommit,
+    entityChanges: createEntityChanges(afterCommit),
     runtimeIdentity: {}, runtimeToken: {} };
 };
 
@@ -4121,7 +4126,7 @@ const invalidSchemaOptions = (detail) => new SimfinityError(
   `createSchema options ${detail}`, 'INVALID_SCHEMA_OPTIONS', 500,
 );
 
-const SCHEMA_OPTION_KEYS = new Set(['includedCustomQueries', 'transaction']);
+const SCHEMA_OPTION_KEYS = new Set(['includedCustomQueries', 'transaction', 'entityChanges']);
 
 // The root names an included endpoint type's generated mutations can have, whether or not its inputs
 // leave some of them out.
@@ -4168,13 +4173,17 @@ const readSchemaOptions = (options, includedMutationTypes, includedCustomMutatio
   if (unknown !== undefined) {
     throw invalidSchemaOptions(`has an unknown option ${String(unknown)}`);
   }
-  const { includedCustomQueries } = options;
+  const { includedCustomQueries, entityChanges = false } = options;
+  if (typeof entityChanges !== 'boolean') throw invalidSchemaOptions('entityChanges must be a boolean');
+  if (entityChanges && !shared.entityChanges.configured()) {
+    throw invalidSchemaOptions('entityChanges requires configureEntityChanges()');
+  }
   if (includedCustomQueries != null && (!Array.isArray(includedCustomQueries)
     || includedCustomQueries.some((name) => typeof name !== 'string'))) {
     throw invalidSchemaOptions('includedCustomQueries must be an array of strings, null or undefined');
   }
   const transaction = readTransactionConfig(options.transaction, includedMutationTypes, includedCustomMutations);
-  return { includedCustomQueries, transaction };
+  return { includedCustomQueries, transaction, entityChanges };
 };
 
 // The types whose collections a transaction's references count (planReferences, item 4): every type
@@ -4575,7 +4584,7 @@ const buildTransaction = ({ name, types }, query, mutation, shadowedRoots) => {
 const createSchema = (includedQueryTypes, includedMutationTypes, includedCustomMutations, options) => {
   Object.values(typesDict.types).forEach(({ controller }) => afterCommit.validate(controller));
   // Reject before models, resolvers or roots are built, so a rejected schema changes nothing.
-  const { includedCustomQueries, transaction } = readSchemaOptions(options, includedMutationTypes,
+  const { includedCustomQueries, transaction, entityChanges } = readSchemaOptions(options, includedMutationTypes,
     includedCustomMutations);
   assertQueryNamesAvailable(includedQueryTypes, includedCustomQueries);
   assertViewsAvailable(includedQueryTypes, includedCustomQueries);
@@ -4593,6 +4602,13 @@ const createSchema = (includedQueryTypes, includedMutationTypes, includedCustomM
   const applicationTypes = includedApplicationTypes(includedQueryTypes, includedMutationTypes,
     includedCustomMutations, includedCustomQueries);
   assertFieldMetadataNamesFree(applicationTypes);
+  if (entityChanges) {
+    for (const name of ['Subscription', 'EntityChangeKind']) {
+      if (findSchemaType(applicationTypes, name, null, { inputFields: false })) {
+        throw invalidSchemaOptions(`entityChanges reserves ${name}`);
+      }
+    }
+  }
   const referencedTypes = collectReferencedTypes();
   // Entities, which keep their own stored identity: connect() types and relation targets.
   Object.values(typesDict.types).forEach((typeInfo) => {
@@ -4665,7 +4681,9 @@ const createSchema = (includedQueryTypes, includedMutationTypes, includedCustomM
   const built = transaction && buildTransaction(transaction, query, mutation, shadowedRoots);
   if (built) mutation = withTransactionField(mutation, transaction.name, built.field);
 
-  const schema = constructSchema(query, mutation, reserveVersionNames);
+  const subscription = entityChanges && shared.entityChanges.build(query, hasApplicationResolver);
+  const schema = constructSchema(query, mutation, reserveVersionNames, subscription);
+  if (subscription) registerChangeField(schema);
   if (built) recordTransactionState(built.field, built.state);
   captureSchemaRegistrations(schema, Object.values(typesDict.types).map((entry) => ({
     gqltype: entry.gqltype, endpoint: entry.endpoint,
@@ -5019,6 +5037,7 @@ function formatArgs(argsArray) {
     configureQueryLimits,
     configureMutationLimits,
     configureAfterCommit: afterCommit.configure,
+    configureEntityChanges: shared.entityChanges.configure,
     connect,
     addNoEndpointType,
     createSchema,

@@ -17,6 +17,7 @@ import type {
   CommittedControllerCallbacks,
   CreateSchemaOptions,
   DatabaseAdapter,
+  EntityChangeOptions,
   MutationLimitsOptions,
   QueryFeatures,
   QueryLimitsOptions,
@@ -47,6 +48,9 @@ export type {
   AuthSchemaPlugin,
   ConcurrencyDeclaration,
   CreateSchemaOptions,
+  EntityChangeKind,
+  EntityChangeOptions,
+  EntityChangeTransport,
   EnvelopSchemaPlugin,
   FieldValidations,
   FieldValidator,
@@ -263,6 +267,7 @@ export function addNoEndpointType(gqltype: GraphQLObjectType): void;
  * options.includedCustomQueries selects custom queries by name (see CreateSchemaOptions); an
  * invalid options argument throws INVALID_SCHEMA_OPTIONS (500), and an included custom query named
  * like an included generated query throws QUERY_NAME_CONFLICT (500), before models are created.
+ * options.entityChanges exposes the subscription on a configured runtime.
  * options.transaction adds the generated transaction field (see CreateSchemaOptions): an invalid
  * option throws INVALID_SCHEMA_OPTIONS (500) before models are created, except that a field name or
  * derived type name taken in the built schema, or no operation left, is found once the models are
@@ -340,6 +345,9 @@ export function configureQueryLimits(options?: QueryLimitsOptions): void;
 
 /** Configure the singleton runtime's best-effort reporting of after-commit callback failures. */
 export function configureAfterCommit(options?: AfterCommitOptions): void;
+
+/** Configure best-effort publication and subscription access for the default runtime. */
+export function configureEntityChanges(options: EntityChangeOptions): void;
 
 /**
  * Process-wide mutation limits. `maxNestedOperations` caps the nested added/updated/deleted entries

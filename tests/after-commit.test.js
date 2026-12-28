@@ -5,7 +5,7 @@ import { createTransactions } from '../packages/sql/src/transactions.js';
 
 afterEach(() => { vi.restoreAllMocks(); });
 
-const setup = ({ supported = true, parent = {}, child = {}, build = true, transaction = false } = {}) => {
+const setup = ({ supported = true, parent = {}, child = {}, build = true, transaction = false, changes } = {}) => {
   const events = [];
   const records = new Map();
   let nextId = 0;
@@ -38,6 +38,7 @@ const setup = ({ supported = true, parent = {}, child = {}, build = true, transa
   };
   if (supported) adapter.enqueueAfterCommit = tx.enqueueAfterCommit;
   const api = createRuntime(adapter);
+  if (changes) api.configureEntityChanges(changes);
   const State = new GraphQLEnumType({ name: 'CommitState', values: { DRAFT: { value: 10 }, LIVE: { value: 20 } } });
   const Child = new GraphQLObjectType({ name: 'CommitChild', fields: { id: { type: GraphQLID }, name: { type: GraphQLString }, parentId: { type: GraphQLID } } });
   const Parent = new GraphQLObjectType({ name: 'CommitParent', fields: {
@@ -253,6 +254,154 @@ describe('controller after-commit callbacks', () => {
   });
 });
 
+describe('entity change publication on the controller commit boundary', () => {
+  const changes = (publish) => ({
+    namespace: 'example', revision: 'v1',
+    transport: { publish, subscribe: () => () => {} },
+    partition: ({ record, context }) => `${context.tenant}-${record.name}`,
+    refresh: async () => null,
+  });
+
+  it('requires an adapter that can confirm the commit even without a controller', () => {
+    expect(() => setup({ supported: false, changes: changes(() => {}) }))
+      .toThrow(expect.objectContaining({ extensions: expect.objectContaining({ code: 'UNSUPPORTED_AFTER_COMMIT' }) }));
+  });
+
+  it('uses the snapshot of each joined write, after release, without waiting for the transport', async () => {
+    const published = [];
+    let release;
+    const blocked = new Promise((resolve) => { release = resolve; });
+    const f = setup({ changes: changes((route, signal) => {
+      published.push([route, signal, f.events.slice()]);
+      return blocked;
+    }) });
+    const context = Object.freeze({ tenant: 'a' });
+    await f.tx.withTransaction(null, async (session) => {
+      const record = await f.api.saveObject('CommitParent', { name: 'draft' }, session, context);
+      await f.api.updateObject('CommitParent', { id: record._id, name: 'new' }, session, context);
+      await f.api.transitionObject('CommitParent', 'publish', { id: record._id }, session, context);
+      await f.api.deleteObject('CommitParent', { id: record._id }, session, context);
+      await f.api.deleteObject('CommitParent', { id: record._id }, session, context);
+      expect(published).toEqual([]);
+    });
+    release();
+    expect(published).toEqual([
+      ['["example","v1","a-draft","CommitParent"]', { kind: 'CREATED', id: '1' }, ['commit', 'release']],
+      ['["example","v1","a-new","CommitParent"]', { kind: 'UPDATED', id: '1' }, ['commit', 'release']],
+      ['["example","v1","a-new","CommitParent"]', { kind: 'UPDATED', id: '1' }, ['commit', 'release']],
+      ['["example","v1","a-new","CommitParent"]', { kind: 'DELETED', id: '1' }, ['commit', 'release']],
+    ]);
+  });
+
+  it('caps blocked sends without a backlog and releases capacity after they settle', async () => {
+    const hold = Promise.withResolvers();
+    const sent = [];
+    const failures = [];
+    const f = setup({ changes: {
+      ...changes((_route, event) => { sent.push(event.id); return hold.promise; }),
+      partition: ({ record }) => record.name === 'excluded' ? null : 'tenant',
+      onError: (error) => { failures.push(error.extensions.code); },
+    } });
+    await f.tx.withTransaction(null, async (session) => {
+      for (let index = 0; index < 65; index++) {
+        await f.api.saveObject('CommitParent', { name: String(index) }, session);
+      }
+    });
+    expect(sent).toHaveLength(64);
+    expect(failures).toEqual(['ENTITY_CHANGE_LIMIT']);
+    hold.resolve();
+    await new Promise(resolve => { setImmediate(resolve); });
+    await f.api.saveObject('CommitParent', { name: 'excluded' });
+    await f.api.saveObject('CommitParent', { name: 'again' });
+    expect(sent.slice(64)).toEqual(['67']);
+  });
+
+  it.each(['partition', 'throw', 'reject'])('reports publication failure (%s) without changing the committed mutation or skipping its controller', async (failure) => {
+    const error = Object.assign(new Error('offline'), { retryable: true });
+    const phases = [];
+    const configuration = changes(() => {
+      if (failure === 'throw') throw error;
+      return Promise.reject(error);
+    });
+    if (failure === 'partition') configuration.partition = () => { throw error; };
+    configuration.onError = (_, phase) => { phases.push(phase); };
+    const committed = [];
+    const f = setup({ changes: configuration, parent: { onSaveCommitted: (record) => committed.push(record.name) } });
+    const result = await graphql({ schema: f.schema, contextValue: { tenant: 'a' },
+      source: 'mutation { addparent(input: { name: "first" }) { id name } }' });
+    expect(result.errors).toBeUndefined();
+    expect(result.data.addparent).toEqual({ id: '1', name: 'first' });
+    expect(committed).toEqual(['first']);
+    expect(f.events).toEqual(['commit', 'release']);
+    expect(phases).toEqual(['publish']);
+  });
+
+  it.each(['transform', 'snapshot'])('reports a publisher-only %s failure after confirmation without aborting the update', async (failure) => {
+    const published = [];
+    const reports = [];
+    const error = new Error('conversion failed');
+    const f = setup({ changes: {
+      ...changes((route) => { published.push(route); }),
+      onError: (cause, phase) => { reports.push([cause, phase, f.events.slice()]); },
+    } });
+    f.records.set('1', { _id: '1', name: 'first' });
+    if (failure === 'transform') f.adapter.toObject = () => { throw error; };
+    else f.parent.onUpdated = (record) => { record.extra = { get secret() { throw error; } }; };
+    const result = await graphql({ schema: f.schema, contextValue: { tenant: 'a' },
+      source: 'mutation { updateparent(input: { id: "1", name: "changed" }) { id name } }' });
+    expect(result.errors).toBeUndefined();
+    expect(result.data.updateparent).toEqual({ id: '1', name: 'changed' });
+    expect(reports).toEqual([[error, 'publish', ['commit', 'release']]]);
+    expect(published).toEqual([]);
+  });
+
+  it('discards publisher capture errors on rollback and keeps required controller capture errors transactional', async () => {
+    const reports = [];
+    const f = setup({ changes: { ...changes(() => {}), onError: (error) => { reports.push(error); } } });
+    f.records.set('1', { _id: '1', name: 'first' });
+    f.adapter.toObject = () => { throw new Error('conversion failed'); };
+    await expect(f.tx.withTransaction(null, async (session) => {
+      await f.api.updateObject('CommitParent', { id: '1', name: 'changed' }, session);
+      throw new Error('outer failure');
+    })).rejects.toThrow('outer failure');
+    f.parent.onUpdateCommitted = () => {};
+    await expect(f.api.updateObject('CommitParent', { id: '1', name: 'again' })).rejects.toThrow('conversion failed');
+    expect(f.events).toEqual(['rollback', 'release', 'rollback', 'release']);
+    expect(reports).toEqual([]);
+  });
+
+  it('still calls the controller when an opaque value cannot be read again for publication', async () => {
+    const phases = [];
+    const committed = [];
+    const f = setup({ changes: { ...changes(() => {}), onError: (_, phase) => { phases.push(phase); } } });
+    class Scalar {}
+    const { proxy, revoke } = Proxy.revocable(new Scalar(), {});
+    f.records.set('1', { _id: '1', name: 'first', opaque: proxy });
+    f.parent.onUpdateCommitted = (record) => { committed.push(record.name); };
+    await f.tx.withTransaction(null, async (session) => {
+      await f.api.updateObject('CommitParent', { id: '1', name: 'changed' }, session, { tenant: 'a' });
+      revoke();
+    });
+    expect(committed).toEqual(['changed']);
+    expect(phases).toEqual(['publish']);
+  });
+
+  it('keeps publication independent of controller changes to the committed result and callback errors', async () => {
+    const published = [];
+    const errors = [];
+    const f = setup({ changes: changes((route, signal) => { published.push([route, signal]); }) });
+    f.api.configureAfterCommit({ onError: (error) => errors.push(error.message) });
+    f.parent.onSaveCommitted = (record) => {
+      record.name = 'redacted';
+      throw new Error('callback failed');
+    };
+    const result = await graphql({ schema: f.schema, contextValue: { tenant: 'a' },
+      source: 'mutation { custom(input: { name: "first" }) { name } }' });
+    expect(result.errors).toBeUndefined();
+    expect(errors).toEqual(['callback failed']);
+    expect(published).toEqual([['["example","v1","a-first","CommitParent"]', { kind: 'CREATED', id: '1' }]]);
+  });
+});
 
 describe('after-commit integration with lifecycle helpers and operation lists', () => {
   it('queues every helper once on its owned transaction with its context and action name', async () => {

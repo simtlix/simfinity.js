@@ -234,6 +234,7 @@ const coreSource = `import assert from 'node:assert/strict';
     fields: { id: { type: GraphQLID }, title: { type: GraphQLString } },
   });
   const runtime = createRuntime(adapter);
+  assert.equal(typeof runtime.configureEntityChanges, 'function');
   runtime.connect(null, type, 'coreBook', 'coreBooks');
   assert.equal(runtime.registerQuery, undefined);
   runtime.registerCustomQuery('coreRead', '', null, GraphQLString, (...args) => {
@@ -502,6 +503,7 @@ const sqlSource = `import assert from 'node:assert/strict';
     },
   };
   const api = createSQL({ plugin });
+  assert.equal(typeof api.configureEntityChanges, 'function');
   api.connect(null, book, 'sqlBook', 'sqlBooks');
   assert.equal(api.registerQuery, undefined);
   api.registerCustomQuery('sqlRead', '', undefined, GraphQLString, (...args) => {
@@ -623,6 +625,7 @@ const postgresSource = `import assert from 'node:assert/strict';
     validators,
     configureMutationLimits,
     configureAfterCommit,
+    configureEntityChanges,
     MAX_RECORD_VERSION,
     RecordVersion,
   } from '@simtlix/simfinity-postgres';
@@ -660,6 +663,9 @@ const postgresSource = `import assert from 'node:assert/strict';
   assert.equal(configureMutationLimits, coreConfigureMutationLimits);
   assert.equal(typeof configureAfterCommit, 'function');
   assert.notEqual(api.configureAfterCommit, configureAfterCommit);
+  assert.equal(typeof configureEntityChanges, 'function');
+  assert.equal(typeof api.configureEntityChanges, 'function');
+  assert.notEqual(api.configureEntityChanges, configureEntityChanges);
   assert.throws(() => configureAfterCommit({ onError: 42 }), (error) => error.getCode() === 'INVALID_AFTER_COMMIT_OPTIONS');
   api.connect(null, bookType, 'postgresBook', 'postgresBooks');
   const schema = api.createSchema();
@@ -818,6 +824,8 @@ const mongoSource = `import assert from 'node:assert/strict';
   }
   assert.equal(typeof simfinity.configureAfterCommit, 'function');
   assert.equal(legacyEntry.configureAfterCommit, simfinity.configureAfterCommit);
+  assert.equal(typeof simfinity.configureEntityChanges, 'function');
+  assert.equal(legacyEntry.configureEntityChanges, simfinity.configureEntityChanges);
   assert.throws(() => simfinity.configureAfterCommit({ onError: 42 }), (error) => error.getCode() === 'INVALID_AFTER_COMMIT_OPTIONS');
   assert.equal(simfinity.registerQuery, undefined);
   assert.equal(legacyAuth, auth);
@@ -860,6 +868,7 @@ const mongoSource = `import assert from 'node:assert/strict';
   assert.equal(custom.data.mongoRead, 'mongo');
   const runtime = simfinity.createRuntime(adapter);
   assert.notEqual(runtime.configureAfterCommit, simfinity.configureAfterCommit);
+  assert.notEqual(runtime.configureEntityChanges, simfinity.configureEntityChanges);
   const type = new GraphQLObjectType({
     name: 'RootRuntimeBook',
     fields: { id: { type: GraphQLID }, title: { type: GraphQLString } },
@@ -2337,6 +2346,48 @@ runtime.configureAfterCommit({ reporter: () => {} });
 void shared;
 ${singleton ? `import { configureAfterCommit } from '${name}'; configureAfterCommit(options);` : ''}`;
 
+const entityChangeTypes = (name, runtimeType, singleton = false) => `import type { EntityChangeKind, EntityChangeOptions, EntityChangeTransport } from '${name}';
+import type { GraphQLSchema } from 'graphql';
+${singleton ? `import { configureEntityChanges } from '${name}';` : ''}
+declare const runtime: ${runtimeType};
+declare function activeSchema(tenant: string): GraphQLSchema;
+declare function authenticate(session: string, entityType: string): Promise<{ id: string; tenant: string; grants: string; revision: string } | null>;
+const transport: EntityChangeTransport = {
+  async publish(route, event) {
+    const kind: EntityChangeKind = event.kind;
+    void [route.toUpperCase(), kind, event.id.toUpperCase()];
+  },
+  async subscribe(route, receive, fail) {
+    receive({ kind: 'UPDATED', id: '1' });
+    // @ts-expect-error A transition is an update.
+    receive({ kind: 'TRANSITIONED', id: '1' });
+    return async () => { void [route, fail]; };
+  },
+};
+const options: EntityChangeOptions = {
+  namespace: 'test', revision: '1', transport,
+  partition({ entityType, record }) { return entityType === 'Book' && typeof record.tenant === 'string' ? record.tenant : null; },
+  async refresh(context, entityType) {
+    const user = await authenticate(context.session, entityType);
+    return user ? { context: { user }, subject: user.id, scopeKey: user.grants, partition: user.tenant, revision: user.revision, schema: activeSchema(user.tenant) } : null;
+  },
+  onError(error, phase) { const source: 'publish' | 'subscribe' | 'delivery' | 'cleanup' = phase; void [source, error]; },
+};
+runtime.configureEntityChanges(options);
+${singleton ? 'configureEntityChanges(options);' : ''}
+runtime.createSchema(null, null, null, { entityChanges: true });
+// @ts-expect-error The schema flag is a boolean.
+runtime.createSchema(null, null, null, { entityChanges: options });
+// @ts-expect-error Every refresh must check the current revision.
+runtime.configureEntityChanges({ ...options, refresh: () => ({ context: {}, subject: 'a', scopeKey: 'grants', partition: 'one', schema: activeSchema('one') }) });
+// @ts-expect-error A revision alone cannot identify the active schema variant.
+runtime.configureEntityChanges({ ...options, refresh: () => ({ context: {}, subject: 'a', scopeKey: 'grants', partition: 'one', revision: '1' }) });
+// @ts-expect-error Listeners must return a cleanup function.
+runtime.configureEntityChanges({ ...options, transport: { ...transport, subscribe() {} } });
+// @ts-expect-error Arbitrary message payloads are unsupported.
+transport.publish('route', { kind: 'CREATED', id: '1', payload: {} });
+transport.publish('route', { kind: 'DELETED', id: '1' });`;
+
 const customQueryTypes = (name, runtimeType, singleton = false) => `import type { CreateSchemaOptions } from '${name}';
 import type { CreateSchemaOptions as CoreOptions } from '@simtlix/simfinity-core';
 // @ts-expect-error RegisterQueryOptions is not exported: custom queries have no options.
@@ -2352,7 +2403,7 @@ void api.registerQuery;
 const input = new GraphQLInputObjectType({ name: 'CustomQueryInput', fields: { text: { type: GraphQLString } } });
 type Equals<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
 const sameOptions: Equals<CreateSchemaOptions, CoreOptions> = true;
-const exactOptions: Equals<CreateSchemaOptions, { includedCustomQueries?: string[] | null; transaction?: { name?: string; types: GraphQLObjectType[] } | null }> = true;
+const exactOptions: Equals<CreateSchemaOptions, { entityChanges?: boolean; includedCustomQueries?: string[] | null; transaction?: { name?: string; types: GraphQLObjectType[] } | null }> = true;
 const exactCallback: Equals<Parameters<typeof register>[4], (input: any, context: any) => any> = true;
 register('withInput', '', input, GraphQLString, (args, context) => \`\${args.text}\${context.text}\`);
 register('withoutInput', '', null, GraphQLString, async () => 'value');
@@ -2593,6 +2644,7 @@ createServer(createClientDescriptorHandler(schema, { authorize: 'public' }));`,
       'schema-plugins.ts': coreSchemaPluginTypes,
       'custom-queries.ts': customQueryTypes('@simtlix/simfinity-core', 'import(\'@simtlix/simfinity-core\').Runtime<{ name: string }, { active: boolean }>'),
       'after-commit.ts': afterCommitTypes('@simtlix/simfinity-core', 'import(\'@simtlix/simfinity-core\').Runtime<{ name: string }, { active: boolean }>'),
+      'entity-changes.ts': entityChangeTypes('@simtlix/simfinity-core', 'import(\'@simtlix/simfinity-core\').Runtime'),
       'views.ts': viewTypes('@simtlix/simfinity-core', 'import(\'@simtlix/simfinity-core\').Runtime<{ name: string }, { active: boolean }>'),
       'lifecycle-helpers.ts': lifecycleHelperTypes('@simtlix/simfinity-core', 'import(\'@simtlix/simfinity-core\').Runtime<{ name: string }, { active: boolean }>'),
     },
@@ -2611,6 +2663,7 @@ createServer(createClientDescriptorHandler(schema, { authorize: 'public' }));`,
       'barrel.ts': databaseBarrelTypes('@simtlix/simfinity-sql'),
       'custom-queries.ts': customQueryTypes('@simtlix/simfinity-sql', 'import(\'@simtlix/simfinity-sql\').SQLRuntime'),
       'after-commit.ts': afterCommitTypes('@simtlix/simfinity-sql', 'import(\'@simtlix/simfinity-sql\').SQLRuntime'),
+      'entity-changes.ts': entityChangeTypes('@simtlix/simfinity-sql', 'import(\'@simtlix/simfinity-sql\').SQLRuntime'),
       'views.ts': viewTypes('@simtlix/simfinity-sql', 'import(\'@simtlix/simfinity-sql\').SQLRuntime'),
       'lifecycle-helpers.ts': lifecycleHelperTypes('@simtlix/simfinity-sql', 'import(\'@simtlix/simfinity-sql\').SQLRuntime'),
     },
@@ -2626,6 +2679,7 @@ createServer(createClientDescriptorHandler(schema, { authorize: 'public' }));`,
       'barrel.ts': databaseBarrelTypes('@simtlix/simfinity-postgres'),
       'custom-queries.ts': customQueryTypes('@simtlix/simfinity-postgres', 'import(\'@simtlix/simfinity-postgres\').PostgresRuntime', true),
       'after-commit.ts': afterCommitTypes('@simtlix/simfinity-postgres', 'import(\'@simtlix/simfinity-postgres\').PostgresRuntime', true),
+      'entity-changes.ts': entityChangeTypes('@simtlix/simfinity-postgres', 'import(\'@simtlix/simfinity-postgres\').PostgresRuntime', true),
       'views.ts': viewTypes('@simtlix/simfinity-postgres', 'import(\'@simtlix/simfinity-postgres\').PostgresRuntime', true),
       'lifecycle-helpers.ts': lifecycleHelperTypes('@simtlix/simfinity-postgres', 'import(\'@simtlix/simfinity-postgres\').PostgresRuntime', { singleton: true }),
     },
@@ -2668,6 +2722,8 @@ createServer(createClientDescriptorHandler(schema, { authorize: 'public' }));`,
       'legacy-mcp-workaround.ts': mongoLegacyMcpWorkaroundTypes,
       'custom-queries.ts': customQueryTypes('@simtlix/simfinity-js', 'import(\'@simtlix/simfinity-core\').Runtime', true),
       'after-commit.ts': afterCommitTypes('@simtlix/simfinity-js', 'import(\'@simtlix/simfinity-core\').Runtime', true),
+      'entity-changes.ts': entityChangeTypes('@simtlix/simfinity-js', 'import(\'@simtlix/simfinity-core\').Runtime', true),
+      'legacy-entity-changes.ts': entityChangeTypes('@simtlix/simfinity-js/src/index.js', 'import(\'@simtlix/simfinity-core\').Runtime', true),
       'legacy-custom-queries.ts': customQueryTypes('@simtlix/simfinity-js/src/index.js', 'import(\'@simtlix/simfinity-core\').Runtime', true),
       'legacy-after-commit.ts': afterCommitTypes('@simtlix/simfinity-js/src/index.js', 'import(\'@simtlix/simfinity-core\').Runtime', true),
       'views.ts': viewTypes('@simtlix/simfinity-js', 'import(\'@simtlix/simfinity-core\').Runtime', true),

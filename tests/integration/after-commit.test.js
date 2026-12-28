@@ -20,6 +20,8 @@ describe.each(modes)('after-commit on %s', (mode) => {
     let Parent; let Child; let parentModel; let childModel;
     let callbackErrors = [];
     const notices = [];
+    const published = [];
+    const route = (type) => JSON.stringify([namespace, 'v1', 'tenant', type.name]);
     const context = Object.freeze({ requestId: 'synthetic-143' });
     const run = (source, variableValues, value = context) => graphql({ schema, source, variableValues, contextValue: value });
     const add = (input) => run('mutation($input:CommitDBParentInput!){addparent(input:$input){id name state}}', { input });
@@ -63,6 +65,16 @@ describe.each(modes)('after-commit on %s', (mode) => {
         expect(notices).toEqual([]);
         throw new Error('reject registered mutation after save');
       });
+      api.configureEntityChanges({
+        namespace, revision: 'v1',
+        transport: {
+          publish: (channel, signal) => { published.push([channel, signal]); },
+          subscribe: () => () => {},
+        },
+        partition: () => 'tenant',
+        refresh: async () => null,
+        onError: (error) => { callbackErrors.push(error); },
+      });
       schema = api.createSchema(undefined, undefined, undefined, { transaction: { types: [Parent] } });
       if (isMongo) {
         await parentModel.createCollection(); await childModel.createCollection();
@@ -72,7 +84,7 @@ describe.each(modes)('after-commit on %s', (mode) => {
     });
     beforeEach(async () => {
       for (const controller of [parent, child]) for (const key of Object.keys(controller)) delete controller[key];
-      notices.length = 0; callbackErrors = [];
+      notices.length = 0; published.length = 0; callbackErrors = [];
       api.configureAfterCommit({ onError: (error) => { callbackErrors.push(error); } });
       if (isMongo) { await childModel.deleteMany({}); await parentModel.deleteMany({}); }
       else await pool.query(`TRUNCATE "${namespace}"."CommitDBChild", "${namespace}"."CommitDBParent" CASCADE`);
@@ -131,6 +143,7 @@ describe.each(modes)('after-commit on %s', (mode) => {
       parent.onSaved = async (record, args, session, ctx) => {
         await api.saveObject(Child.name, { name: 'from-hook', parent: { id: String(record._id) } }, session, ctx);
         expect(notices).toEqual([]);
+        expect(published).toEqual([]);
       };
       child.onSaveCommitted = () => notices.push(['child']);
       parent.onSaveCommitted = async (record, args, ctx) => {
@@ -146,6 +159,13 @@ describe.each(modes)('after-commit on %s', (mode) => {
       ]) { id } }`);
       expect(result.errors).toBeUndefined();
       expect(notices).toEqual([['child'], ['save', 'first'], ['update', 'second'], ['transition', 'publish', 20]]);
+      const { id } = result.data.transaction[0];
+      expect(published).toEqual([
+        [route(Child), { kind: 'CREATED', id: expect.any(String) }],
+        [route(Parent), { kind: 'CREATED', id }],
+        [route(Parent), { kind: 'UPDATED', id }],
+        [route(Parent), { kind: 'UPDATED', id }],
+      ]);
     });
 
     it.each([false, true])('discards list writes and callbacks from a failed attempt (retry: %s)', async (retry) => {
@@ -165,6 +185,7 @@ describe.each(modes)('after-commit on %s', (mode) => {
       if (retry) expect(result.errors).toBeUndefined();
       else expect(result.errors?.[0].message).toBe('failed list attempt');
       expect(notices).toEqual(retry ? ['first', 'second'] : []);
+      expect(published).toEqual(retry ? result.data.transaction.map(({ id }) => [route(Parent), { kind: 'CREATED', id }]) : []);
       const rows = isMongo ? await parentModel.find().lean() : await api.getModel(Parent).find({});
       expect(rows.map((row) => row.name).sort()).toEqual(retry ? ['first', 'second'] : []);
     });
@@ -175,6 +196,7 @@ describe.each(modes)('after-commit on %s', (mode) => {
       parent.onSaved = () => { throw new Error('stop before commit'); };
       expect((await add({ name: 'failed', children: { added: [{ name: 'child' }] } })).errors).toHaveLength(1);
       expect(notices).toEqual([]);
+      expect(published).toEqual([]);
       const rows = isMongo ? await parentModel.find().lean() : await api.getModel(Parent).find({});
       expect(rows).toEqual([]);
     });
@@ -231,6 +253,10 @@ describe.each(modes)('after-commit on %s', (mode) => {
       expect(result.errors).toBeUndefined();
       expect(attempts).toBeGreaterThanOrEqual(2);
       expect(notices).toEqual(['child', attempts]);
+      expect(published).toEqual([
+        [route(Child), { kind: 'CREATED', id: expect.any(String) }],
+        [route(Parent), { kind: 'CREATED', id: result.data.addparent.id }],
+      ]);
       const rows = isMongo ? await parentModel.find().lean() : await api.getModel(Parent).find({});
       expect(rows).toHaveLength(1);
     });
@@ -246,6 +272,7 @@ describe.each(modes)('after-commit on %s', (mode) => {
       expect((await run('mutation($input:CommitDBParentInputForUpdate!){publish_parent(input:$input){state}}', { input: { id } })).errors).toBeUndefined();
       for (let i = 0; i < 2; i++) expect((await run('mutation($id:ID!){deleteparent(id:$id){id}}', { id })).errors).toBeUndefined();
       expect(notices).toEqual([['update', 'updated'], ['state', 'publish', 20], ['delete', 'updated']]);
+      expect(published).toEqual(['CREATED', 'UPDATED', 'UPDATED', 'DELETED'].map((kind) => [route(Parent), { kind, id }]));
     });
 
     it('keeps committed writes successful when callback/reporter fail and continues the queue', async () => {
@@ -261,9 +288,14 @@ describe.each(modes)('after-commit on %s', (mode) => {
     });
 
     it('keeps child add/update/delete notifications when the parent transitions', async () => {
-      const created = await run('mutation {addparent(input:{name:"parent",children:{added:[{name:"keep"},{name:"remove"}]}}){id children{id name}}}');
+      const created = await run('mutation {addparent(input:{name:"parent",children:{added:[{name:"keep"},{name:"remove"}]}}){id state children{id name}}}');
       expect(created.errors).toBeUndefined();
       const { id, children } = created.data.addparent;
+      expect(created.data.addparent.state).toBe('DRAFT');
+      expect(published).toHaveLength(3);
+      expect(published).toContainEqual([route(Parent), { kind: 'CREATED', id }]);
+      for (const item of children) expect(published).toContainEqual([route(Child), { kind: 'CREATED', id: item.id }]);
+      published.length = 0;
       child.onSaveCommitted = () => notices.push('child-add');
       child.onUpdateCommitted = () => notices.push('child-update');
       child.onDeleteCommitted = () => notices.push('child-delete');
@@ -272,7 +304,7 @@ describe.each(modes)('after-commit on %s', (mode) => {
         expect(record.state).toBe(20); expect(action).toBe('publish'); expect(ctx).toBe(context);
         notices.push('transition');
       };
-      const result = await run('mutation($input:CommitDBParentInputForUpdate!){publish_parent(input:$input){state children{name}}}', {
+      const result = await run('mutation($input:CommitDBParentInputForUpdate!){publish_parent(input:$input){state children{id name}}}', {
         input: { id, children: { added: [{ name: 'new' }],
           updated: [{ id: children.find((record) => record.name === 'keep').id, name: 'kept' }],
           deleted: [children.find((record) => record.name === 'remove').id] } },
@@ -281,6 +313,12 @@ describe.each(modes)('after-commit on %s', (mode) => {
       expect(result.data.publish_parent.state).toBe('LIVE');
       expect(result.data.publish_parent.children.map((record) => record.name).sort()).toEqual(['kept', 'new']);
       expect(notices).toEqual(['child-add', 'child-update', 'child-delete', 'transition']);
+      expect(published).toEqual([
+        [route(Child), { kind: 'CREATED', id: result.data.publish_parent.children.find((item) => item.name === 'new').id }],
+        [route(Child), { kind: 'UPDATED', id: children.find((item) => item.name === 'keep').id }],
+        [route(Child), { kind: 'DELETED', id: children.find((item) => item.name === 'remove').id }],
+        [route(Parent), { kind: 'UPDATED', id }],
+      ]);
     });
 
     it('joins registered writes and lets a callback start another transaction', async () => {
@@ -304,6 +342,7 @@ describe.each(modes)('after-commit on %s', (mode) => {
       expect(result.errors[0].message).toBe('reject registered mutation after save');
       expect(saved).toEqual(['rejected']);
       expect(notices).toEqual([]);
+      expect(published).toEqual([]);
       const rows = isMongo ? await parentModel.find().lean() : await api.getModel(Parent).find({});
       expect(rows).toEqual([]);
     });
@@ -331,6 +370,7 @@ describe.each(modes)('after-commit on %s', (mode) => {
         await api.saveObject(Parent.name, { name: 'externally aborted' }, session, context);
         await session.abortTransaction();
         expect(notices).toEqual([]);
+        expect(published).toEqual([]);
         expect(warn).toHaveBeenCalledTimes(1);
         expect((await parentModel.find().lean()).map((record) => record.name)).toEqual(['externally committed']);
       } finally { await session.endSession(); }

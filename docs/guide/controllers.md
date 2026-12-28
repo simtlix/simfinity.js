@@ -152,6 +152,8 @@ A MongoDB competitor can make validators and `onUpdating`/`onDelete` run and rep
 
 ## After-commit callbacks
 
+To refresh a UI after a successful write, see [entity change subscriptions](./entity-changes). Both adapters can use the same runtime-wide configuration without adding a callback to each controller.
+
 Controllers can also declare optional callbacks for work that should run only after the owning transaction has committed:
 
 | Callback | Arguments | Operation |
