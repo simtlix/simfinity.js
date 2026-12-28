@@ -2,7 +2,7 @@
 
 Use [Core NATS](#core-nats) with a MongoDB-only deployment or use
 [PostgreSQL LISTEN/NOTIFY](#postgresql-listennotify) as the broker. Both
-application-owned adapters implement the same `entityChanged` transport.
+application-owned adapters implement the same entity change transport.
 See [the two-process checks](#two-process-checks) to exercise the generated
 GraphQL schema through either broker.
 
@@ -11,15 +11,18 @@ namespace and schema revision on every participating process.
 
 ```javascript
 runtime.configureEntityChanges({ namespace: 'inventory', revision: 'v1', transport });
-const schema = runtime.createSchema(undefined, undefined, undefined, { entityChanges: true });
+const schema = runtime.createSchema(undefined, undefined, undefined, { entityChanges: 'typed' });
 ```
 
 The adapters digest the route `[namespace, revision, typeName]` for safe
 naming. All tenants of one entity type share a route. Restrict broker access
 to trusted services because the internal JSON message includes a record ID.
 Each node uses its own GraphQL authorization rules and the generated list's
-`scope.find` with the original subscription context. Clients receive only
-`CREATED` or `UPDATED`. A state transition counts as an update.
+`scope.find` with the original subscription context. Subscribers can select `itemChanged { event entity { id title } }` or use
+`entityChanged(entityType: "Item")` for the event alone. Grant each root and
+the selected output fields with the [auth plugin](../../docs/guide/entity-changes.md#configure-the-runtime).
+The broker carries only the kind and ID. The two event kinds are
+`CREATED` and `UPDATED`. A state transition counts as an update.
 [Physical deletes](../../docs/guide/entity-changes.md#why-deletes-have-no-event)
 publish nothing, even for administrators. The removed row can no longer be
 checked through the subscriber's query.

@@ -541,7 +541,7 @@ export const createAuthPlugin = (permissions, options = {}) => {
       if (type instanceof GraphQLObjectType && !isExemptMetadataType(permissions, type)) objectTypes.push([typeName, type]);
     }
 
-    let subscription;
+    const subscriptions = [];
     for (const [typeName, type] of objectTypes) {
       const fields = type.getFields();
 
@@ -565,7 +565,7 @@ export const createAuthPlugin = (permissions, options = {}) => {
         const query = field.extensions?.simfinityQuery;
         const sourceRules = changeRules(schema, field);
         if (sourceRules !== undefined) {
-          if (sourceRules) subscription = { sourceRules, check: createFieldCheck(`${typeName}.${fieldName}`, rules) };
+          if (sourceRules) subscriptions.push({ sourceRules, check: createFieldCheck(`${typeName}.${fieldName}`, rules) });
           continue;
         }
         // An allowed field with no rule and no client query paths has nothing to check.
@@ -581,7 +581,7 @@ export const createAuthPlugin = (permissions, options = {}) => {
       }
     }
 
-    if (subscription) subscription.sourceRules.push(subscription.check);
+    for (const { sourceRules, check } of subscriptions) sourceRules.push(check);
     processedSchemas.add(schema);
     authorizedSchemas.add(schema);
   };

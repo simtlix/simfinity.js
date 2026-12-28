@@ -2368,7 +2368,10 @@ const options: EntityChangeOptions = {
 runtime.configureEntityChanges(options);
 ${singleton ? 'configureEntityChanges(options);' : ''}
 runtime.createSchema(null, null, null, { entityChanges: true });
-// @ts-expect-error The schema flag is a boolean.
+runtime.createSchema(null, null, null, { entityChanges: 'typed' });
+// @ts-expect-error Only the named typed mode and booleans are valid.
+runtime.createSchema(null, null, null, { entityChanges: 'true' });
+// @ts-expect-error Transport configuration belongs to the runtime.
 runtime.createSchema(null, null, null, { entityChanges: options });
 // @ts-expect-error Publication routes do not accept application scope or identity functions.
 runtime.configureEntityChanges({ ...options, partition: () => 'custom' });
@@ -2399,7 +2402,7 @@ void api.registerQuery;
 const input = new GraphQLInputObjectType({ name: 'CustomQueryInput', fields: { text: { type: GraphQLString } } });
 type Equals<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
 const sameOptions: Equals<CreateSchemaOptions, CoreOptions> = true;
-const exactOptions: Equals<CreateSchemaOptions, { entityChanges?: boolean; includedCustomQueries?: string[] | null; transaction?: { name?: string; types: GraphQLObjectType[] } | null }> = true;
+const exactOptions: Equals<CreateSchemaOptions, { entityChanges?: boolean | 'typed'; includedCustomQueries?: string[] | null; transaction?: { name?: string; types: GraphQLObjectType[] } | null }> = true;
 const exactCallback: Equals<Parameters<typeof register>[4], (input: any, context: any) => any> = true;
 register('withInput', '', input, GraphQLString, (args, context) => \`\${args.text}\${context.text}\`);
 register('withoutInput', '', null, GraphQLString, async () => 'value');

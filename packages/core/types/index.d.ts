@@ -372,7 +372,7 @@ export type EntityChangeKind = 'CREATED' | 'UPDATED';
 type EntityChangeMessage = { kind: EntityChangeKind; id: string };
 type EntityChangeCleanup = () => void | Promise<void>;
 
-/** Broadcast to every listener on the exact route. The ID stays inside the trusted transport and runtime. */
+/** Broadcast to every listener on the exact route. Clients can select an authorized entity ID via GraphQL. */
 export interface EntityChangeTransport {
   publish(route: string, event: EntityChangeMessage): void | Promise<void>;
   /** Return cleanup when the listener is ready. Report a lost subscription through `fail`. */
@@ -503,8 +503,8 @@ export interface MutationLimitsOptions {
  * throws `INVALID_SCHEMA_OPTIONS` (500) before models are prepared.
  */
 export interface CreateSchemaOptions {
-  /** Expose the entity change subscription on this schema. Requires {@link Runtime.configureEntityChanges}. */
-  entityChanges?: boolean;
+  /** True exposes the enum signal. 'typed' also exposes per-entity selections. Requires {@link Runtime.configureEntityChanges}. */
+  entityChanges?: boolean | 'typed';
   /**
    * Custom queries to include, by name. `null` or omission includes every registered custom query,
    * `[]` includes none, and names that are not registered are ignored.

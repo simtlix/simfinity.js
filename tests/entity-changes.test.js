@@ -13,6 +13,7 @@ const request = (schema, type = 'Book') => ({ schema, document, variableValues: 
 const change = (kind) => ({ done: false, value: { data: { entityChanged: kind } } });
 const enabled = { entityChanges: true };
 const build = (api) => api.createSchema(null, null, null, enabled);
+const typed = api => api.createSchema(null, null, null, { entityChanges: 'typed' });
 const book = (name = 'Book', id = { type: GraphQLID }) => new GraphQLObjectType({
   name,
   fields: { id, title: { type: GraphQLString }, team: { type: GraphQLString } },
@@ -65,6 +66,183 @@ const fixture = ({ name, id, configure = true, plugin = true, options, adapter }
     transport.publish(JSON.stringify(['app', revision, type.name]), { kind, id: key });
   return { api, type, rows, current, configuration, authorize, open, build: () => authorize(build(api)), emit, listeners, errors };
 };
+
+describe('typed entity changes', () => {
+  const permissions = {
+    Subscription: { bookChanged: auth.requireAuth('watch'), entityChanged: auth.deny() },
+    BookChange: { '*': auth.allow() },
+    RootQueryType: { books: auth.requireAuth('list') },
+    Book: { id: auth.requireAuth('readId'), title: (_row, _args, ctx) => ctx.readTitle === true, team: auth.deny() },
+  };
+  const context = { watch: true, list: true, readId: true, readTitle: true, team: 'alpha' };
+  const watch = (schema, contextValue = context, selection = 'event entity { id title }') => subscribe({
+    schema, document: parse(`subscription { bookChanged { ${selection} } }`), contextValue,
+  });
+  const setup = () => {
+    const f = fixture({ plugin: false });
+    const schema = typed(f.api);
+    auth.createAuthPlugin(permissions).onSchemaChange({ schema });
+    return { ...f, schema };
+  };
+
+  it('selects only requested fields with aliases, variables, fragments and directives', async () => {
+    const { schema, rows, emit, open } = setup();
+    expect(printSchema(schema)).toContain('bookChanged: BookChange!');
+    expect(schema.getType('BookChange').getFields().entity.type.ofType).toBe(schema.getType('Book'));
+    expect((await open(schema, 'Book', context)).errors[0].extensions.code).toBe('FORBIDDEN');
+    const selection = parse(`subscription Changes($withId: Boolean!) {
+      notice: bookChanged { event entity { ...Fields } }
+    }
+    fragment Fields on Book { id @include(if: $withId) label: title }`);
+    expect(validate(schema, selection)).toEqual([]);
+    const stream = await subscribe({ schema, document: selection, contextValue: context, variableValues: { withId: false } });
+    expect(stream.errors).toBeUndefined();
+    rows.push({ _id: 'h', team: 'beta', title: 'hidden' }, { _id: 'v', team: 'alpha', title: 'before' });
+    emit('CREATED', 'h');
+    emit('UPDATED', 'v');
+    rows[1].title = 'at delivery';
+    expect(await stream.next()).toEqual({ done: false, value: { data: {
+      notice: { event: 'UPDATED', entity: { label: 'at delivery' } },
+    } } });
+    await stream.return();
+  });
+
+  it('honors normal field denials and never echoes a transport ID as data', async () => {
+    const { schema, rows, emit } = setup();
+    const stream = await watch(schema, { ...context, readTitle: false });
+    rows.push({ _id: 'one', team: 'alpha', title: 'private' });
+    emit('UPDATED', 'missing');
+    emit('CREATED', 'one');
+    const { value } = await stream.next();
+    expect(value.data).toEqual({ bookChanged: { event: 'CREATED', entity: { id: 'one', title: null } } });
+    expect(value.errors).toMatchObject([{ path: ['bookChanged', 'entity', 'title'], extensions: { code: 'FORBIDDEN' } }]);
+    expect(JSON.stringify(value)).not.toContain('private');
+    await stream.return();
+  });
+
+  it('uses the actual list result after an in-place resolver transformation', async () => {
+    const { schema, rows, emit } = setup();
+    const list = schema.getQueryType().getFields().books;
+    const resolve = list.resolve;
+    list.resolve = async (...args) => (await resolve(...args)).map(row => ({ ...row, title: 'redacted' }));
+    const stream = await watch(schema);
+    rows.push({ _id: 'a', team: 'alpha', title: 'original' });
+    emit('CREATED', 'a');
+    expect((await stream.next()).value.data.bookChanged.entity).toEqual({ id: 'a', title: 'redacted' });
+    await stream.return();
+  });
+
+  it('preserves enum delivery when an ID wrapper omits info, without exposing an unverified object', async () => {
+    const f = fixture({ plugin: false });
+    const schema = typed(f.api);
+    const id = schema.getType('Book').getFields().id;
+    const resolve = id.resolve;
+    id.resolve = (parent, ...rest) => parent._id === 'a' ? resolve(parent) : resolve(parent, ...rest);
+    auth.createAuthPlugin({ ...permissions, Subscription: { '*': auth.allow() } }).onSchemaChange({ schema });
+    const signal = await f.open(schema, 'Book', context);
+    const selection = await watch(schema);
+    f.rows.push({ _id: 'a', team: 'alpha' }, { _id: 'b', team: 'alpha', title: 'verified' });
+    f.emit('CREATED', 'a');
+    f.emit('UPDATED', 'b');
+    expect(await signal.next()).toEqual(change('CREATED'));
+    expect((await selection.next()).value.data.bookChanged.entity).toEqual({ id: 'b', title: 'verified' });
+    await Promise.all([signal.return(), selection.return()]);
+  });
+
+  it.each(['watch', 'list', 'readId', 'team'])('checks %s even when the selection omits id', async key => {
+    const { schema, listeners } = setup();
+    const result = await watch(schema, { ...context, [key]: false }, 'entity { title }');
+    expect(result.errors[0].extensions.code).toBe('FORBIDDEN');
+    expect(listeners.size).toBe(0);
+  });
+
+  it('requires the original schema and all installed auth plugins', async () => {
+    const f = fixture({ plugin: false });
+    const schema = typed(f.api);
+    expect((await watch(schema)).errors[0].extensions.code).toBe('FORBIDDEN');
+    const copy = new GraphQLSchema(schema.toConfig());
+    const plugin = auth.createAuthPlugin(permissions);
+    plugin.onSchemaChange({ schema: copy });
+    plugin.onSchemaChange({ schema });
+    expect((await watch(copy)).errors[0].extensions.code).toBe('FORBIDDEN');
+    auth.createAuthPlugin({ Subscription: { bookChanged: auth.deny() } }, { defaultPolicy: 'ALLOW' })
+      .onSchemaChange({ schema });
+    expect((await watch(schema, context, '__typename')).errors[0].extensions.code).toBe('FORBIDDEN');
+    expect(f.listeners.size).toBe(0);
+  });
+
+  it('keeps the signal-only option unchanged and generates fields only for eligible lists', () => {
+    const f = fixture({ plugin: false });
+    f.api.connect(null, book('BookChange'), 'draft', 'drafts');
+    f.api.connect(null, book('Private', { type: GraphQLID, extensions: { queryable: false } }), 'private', 'privates');
+    const schema = typed(f.api);
+    const fields = schema.getSubscriptionType().getFields();
+    expect(Object.keys(fields).sort()).toEqual(['bookChanged', 'draftChanged', 'entityChanged']);
+    expect(fields.bookChanged.type.ofType.name).toBe('BookChange2');
+    expect(fields.draftChanged.type.ofType.getFields().entity.type.ofType).toBe(schema.getType('BookChange'));
+    const partial = f.api.createSchema([f.type], null, null, { entityChanges: 'typed' });
+    expect(Object.keys(partial.getSubscriptionType().getFields()).sort()).toEqual(['bookChanged', 'entityChanged']);
+    const signalOnly = build(f.api);
+    expect(Object.keys(signalOnly.getSubscriptionType().getFields())).toEqual(['entityChanged']);
+    expect(buildClientDescriptor(schema)).toEqual(buildClientDescriptor(signalOnly));
+  });
+
+  it('preserves the generic field for a singular endpoint named entity', () => {
+    const f = fixture({ plugin: false });
+    f.api.connect(null, book('Entity'), 'entity', 'entities');
+    const schema = typed(f.api);
+    const fields = schema.getSubscriptionType().getFields();
+    expect(fields.entityChanged.type.ofType.name).toBe('EntityChangeKind');
+    expect(fields.entityChanged2.type.ofType.name).toBe('EntityChange');
+  });
+
+  it('rejects duplicate singular names before preparing a typed schema', () => {
+    const prepare = vi.fn();
+    const f = fixture({ adapter: { prepare } });
+    f.api.connect(null, book('OtherBook'), 'book', 'otherBooks');
+    expect(() => typed(f.api)).toThrow(/bookChanged/);
+    expect(prepare).not.toHaveBeenCalled();
+  });
+
+  it('cannot resolve a different root or a forged entity from client data', async () => {
+    const { schema, emit, rows } = setup();
+    const fake = { bookChanged: { event: 'UPDATED', entity: { id: 'fake' } } };
+    const result = await execute({ schema, rootValue: fake, contextValue: context,
+      document: parse('subscription { bookChanged { entity { id } } }') });
+    expect(result.data).toBeNull();
+    // graphql-js subscribe() does not itself reject an unvalidated multi-root document.
+    const stream = await subscribe({ schema, contextValue: context,
+      document: parse('subscription { bookChanged { event } entityChanged(entityType: "Book") }') });
+    rows.push({ _id: 'one', team: 'alpha' });
+    emit('UPDATED', 'one');
+    const { value } = await stream.next();
+    expect(value.data).toBeNull();
+    expect(value.errors[0].extensions.code).toBe('FORBIDDEN');
+    await stream.return();
+  });
+
+  it('keeps typed fields bound to the exact schema variant and its own output resolvers', async () => {
+    const f = fixture({ configure: false });
+    const api = createRuntime({ createModel: () => ({}), enqueueAfterCommit: () => false, find: () => f.rows },
+      { schemaVariants: {} });
+    api.configureEntityChanges(f.configuration);
+    api.connect(null, book(), 'book', 'books');
+    const original = typed(api);
+    const variant = api.sealSchemaFamily(original).createVariant({ revision: 'extended',
+      fields: [{ owner: 'Book', name: 'label', type: GraphQLString, resolve: row => row.title.toUpperCase() }],
+    }).schema;
+    const selection = parse('subscription { bookChanged { entity { label } } }');
+    expect(validate(original, selection)).toHaveLength(1);
+    expect(validate(variant, selection)).toEqual([]);
+    auth.createAuthPlugin({ ...permissions, Book: { ...permissions.Book, label: auth.allow() } })
+      .onSchemaChange({ schema: variant });
+    const stream = await subscribe({ schema: variant, document: selection, contextValue: context });
+    f.rows.push({ _id: 'v', title: 'visible' });
+    f.emit('CREATED', 'v');
+    expect((await stream.next()).value).toEqual({ data: { bookChanged: { entity: { label: 'VISIBLE' } } } });
+    await stream.return();
+  });
+});
 
 describe('generated entity changes', () => {
   it('adds only one typed subscription, leaving descriptors and disabled schemas alone', () => {

@@ -4,8 +4,10 @@ import { ForbiddenError } from './errors.js';
 // The source runs them before listening and on delivery with the subscription context.
 const checks = new WeakMap();
 
-export const registerChangeField = (schema) => {
-  checks.set(schema.getSubscriptionType().getFields().entityChanged, { schema, rules: [] });
+export const registerChangeFields = (schema) => {
+  for (const field of Object.values(schema.getSubscriptionType().getFields())) {
+    checks.set(field, { schema, rules: [] });
+  }
 };
 
 export const changeRules = (schema, field) => {

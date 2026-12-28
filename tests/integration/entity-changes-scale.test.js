@@ -130,12 +130,13 @@ for (const engine of ['mongodb', 'postgres']) {
       const readers = new Set([user.id]);
       const { listeners, errors } = configureChanges(api, namespace);
       api.connect(model, Item, 'item', 'items');
-      const schema = api.createSchema(null, null, null, { entityChanges: true });
+      const schema = api.createSchema(null, null, null, { entityChanges: 'typed' });
       auth.createAuthPlugin({
-        Subscription: { entityChanged: auth.requireAuth() },
+        Subscription: { entityChanged: auth.requireAuth(), itemChanged: auth.requireAuth() },
+        ScaleItemChange: { '*': auth.allow() },
         Mutation: { '*': auth.requireRole('writer') },
         RootQueryType: { items: (_parent, _args, context) => readers.has(context.user.id) },
-        ScaleItem: { id: auth.requireAuth() },
+        ScaleItem: { id: auth.requireAuth(), title: auth.requireAuth() },
       }).onSchemaChange({ schema });
 
       let id;
@@ -185,6 +186,20 @@ for (const engine of ['mongodb', 'postgres']) {
       checkCandidate(reads[1], id);
       expect(errors).toEqual([]);
 
+      // The singular endpoint is "item" even though the type is ScaleItem.
+      // Selecting entity fields reuses the one scoped read, without a second lookup.
+      await stream.return();
+      stream = await subscribe({ schema, contextValue: { user },
+        document: parse('subscription { itemChanged { event entity { id title } } }') });
+      expect(stream.errors).toBeUndefined();
+      reads.length = 0;
+      await update();
+      expect(await next(stream)).toEqual({ done: false, value: { data: {
+        itemChanged: { event: 'UPDATED', entity: { id, title: 'changed' } },
+      } } });
+      expect(reads).toHaveLength(1);
+      checkCandidate(reads[0], id);
+
       reads.length = 0;
       await update();
       readers.delete(user.id);
@@ -217,13 +232,14 @@ for (const engine of ['mongodb', 'postgres']) {
       api.connect(task ?? null, Task, 'task', 'tasks', {
         onSaving(record) { if (record.title === 'reject') throw new Error('rejected task'); },
       });
-      const schema = api.createSchema(null, null, null, { entityChanges: true, transaction: { types: [Task] } });
+      const schema = api.createSchema(null, null, null, { entityChanges: 'typed', transaction: { types: [Task] } });
       auth.createAuthPlugin({
-        Subscription: { entityChanged: auth.requireAuth() },
+        Subscription: { entityChanged: auth.requireAuth(), taskChanged: auth.requireAuth() },
+        TaskChange: { '*': auth.allow() },
         Mutation: { '*': auth.requireRole('writer') },
         RootQueryType: { tasks: auth.requireRole('reader') },
-        Task: { id: auth.requireAuth() },
-        Team: { id: auth.requireRole('writer') },
+        Task: { id: auth.requireAuth(), title: auth.requireRole('reader'), team: auth.requireRole('reader') },
+        Team: { id: auth.requireRole('writer'), area: auth.requireRole('reader') },
       }).onSchemaChange({ schema });
       if (isMongo) await Promise.all([team.createCollection(), task.createCollection()]);
       else await api.initializeDatabase();
@@ -264,13 +280,21 @@ for (const engine of ['mongodb', 'postgres']) {
       expect(await next(stream)).toEqual(change('CREATED'));
       expect((await list()).sort()).toEqual([first, visible].sort());
 
+      await stream.return();
+      stream = await subscribe({ schema, contextValue: reader,
+        document: parse('subscription { taskChanged { event entity { id title team { area } } } }') });
+      expect(stream.errors).toBeUndefined();
+      const selected = (event, id, title) => ({ done: false, value: { data: {
+        taskChanged: { event, entity: { id, title, team: { area: 'A' } } },
+      } } });
+
       // Only the related row changes. The next task delivery must honor its current value.
       await run(`mutation { updateteam(input:{id:"${a.id}",area:"B"}){id} }`);
       expect(await list()).toEqual([]);
       await edit(first);
       const { addteam: other } = await run('mutation { addteam(input:{area:"A"}){id} }');
       const surviving = await add(other.id);
-      expect(await next(stream)).toEqual(change('CREATED'));
+      expect(await next(stream)).toEqual(selected('CREATED', surviving, 'new'));
       expect(await list()).toEqual([surviving]);
 
       // Deleting a visible or hidden row neither publishes nor checks subscriber visibility.
@@ -285,9 +309,9 @@ for (const engine of ['mongodb', 'postgres']) {
       expect(scopeChecks).toBe(0);
       expect(await list()).toEqual([]);
       const replacement = await add(other.id);
-      expect(await next(stream)).toEqual(change('CREATED'));
+      expect(await next(stream)).toEqual(selected('CREATED', replacement, 'new'));
       await edit(replacement);
-      expect(await next(stream)).toEqual(change('UPDATED'));
+      expect(await next(stream)).toEqual(selected('UPDATED', replacement, 'changed'));
       expect(published).toEqual([
         { route, event: { kind: 'CREATED', id: replacement } },
         { route, event: { kind: 'UPDATED', id: replacement } },
