@@ -62,7 +62,9 @@ export const createAfterCommit = (adapter) => {
   const queue = ({ typeName, controller, operation, record, args, context, session, action }) => {
     const callbackName = callbackNames[operation];
     const callback = controller?.[callbackName];
-    const changes = publisher;
+    // A physical delete leaves no candidate for the subscriber's scoped query.
+    // The controller's own onDeleteCommitted callback still runs.
+    const changes = operation === 'delete' ? undefined : publisher;
     if ((!callback && !changes) || record == null) return;
     validate(controller);
     const reporter = onError;

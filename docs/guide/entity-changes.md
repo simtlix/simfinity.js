@@ -1,6 +1,6 @@
 # Entity change subscriptions
 
-Use this opt-in feature to refresh an authorized list when a Simfinity write commits on any API node. MongoDB and PostgreSQL use the same GraphQL contract. Clients select one registered GraphQL type by its exact name.
+Use this opt-in feature to refresh an authorized list when a Simfinity create or update commits on any API node. MongoDB and PostgreSQL use the same GraphQL contract. Clients select one registered GraphQL type by its exact name.
 
 ```graphql
 subscription RefreshSeries {
@@ -9,12 +9,12 @@ subscription RefreshSeries {
 ```
 
 A successful delivery contains only an enum value, for example
-`{"data":{"entityChanged":"UPDATED"}}`. Treat all three values as instructions to invalidate the view. Run your usual generated queries with the current credentials to replace the list, refresh counts and discard inaccessible selections. Refetch on initial connection and after **every** reconnect, including a clean completion. Clear sensitive cached data immediately if access is lost. There is no replay.
+`{"data":{"entityChanged":"UPDATED"}}`. Treat both values as instructions to invalidate the view. Run your usual generated queries with the current credentials to replace the list, refresh counts and discard inaccessible selections. Refetch on initial connection and after **every** reconnect, including a clean completion. Clear sensitive cached data immediately if access is lost. There is no replay.
 
-Also refresh independently of broker traffic, for example on a client timer and when the tab regains focus. Choose the interval according to how long the UI can tolerate stale data. A row can leave the scope without an authorized signal, and a disconnect can miss writes. A refresh should replace the displayed results, including removing rows that disappeared. Never use a cached view to authorize an operation.
+Also refresh independently of broker traffic, for example on a client timer and when the tab regains focus. Choose the interval according to how long the UI can tolerate stale data. A row can be deleted or leave the scope without a signal, and a disconnect can miss writes. A refresh should replace the displayed results, including removing rows that disappeared. Never use a cached view to authorize an operation.
 
 ```graphql
-enum EntityChangeKind { CREATED UPDATED DELETED }
+enum EntityChangeKind { CREATED UPDATED }
 
 type Subscription {
   entityChanged(entityType: String!): EntityChangeKind!
@@ -90,15 +90,15 @@ Keep the host's session invalidation and subscription registration coordinated s
 
 Use the same `revision` across nodes serving the same deployment. Change it when schema or policy definitions change. Different revisions have separate routes. A route cannot retire old connections. Install the auth plugin on each newly issued [original schema or variant](./schema#original-schema-families) and retire the old streams.
 
-### Deletions and visibility loss
+### Why deletes have no event
 
-After a delete commits, an ID lookup gives the same empty result for a task the reader could see and one they could never see. A receiving node cannot use `scope.find` to query an earlier state of the task and its relations. Even a signal without an ID would reveal that a deletion occurred.
+A physical delete removes the row before the subscription can check it. A node receiving the change after commit would get the same empty result from `scope.find` whether the subscriber could previously see the row or never had access. Even an ID-free signal could reveal activity outside that reader's scope. The usual query also cannot retrieve the deleted record.
 
-- An authorized reader whose final list arguments have **no row filters** can receive `DELETED` if all installed plugins grant ID access independently of the row. Recognized grants include literal `true`, `allow()`, `requireAuth()`, `requireRole()`, `requirePermission()`, arrays of those rules and implicit default allow. Custom ID rules and other expressions or compositions suppress deletion.
-- Any list predicate, including simple equality or a relation, suppresses `DELETED` for that reader. A previously delivered event does not prove continued access. An update that removes visibility gives the old reader no signal. A newly authorized reader may receive `UPDATED`.
-- This contract requires row visibility to be expressed by native Simfinity list policies. If database row security, model hooks or a custom adapter can hide rows independently, deny subscriptions for the affected type in the native subscription rule. There is no general historical visibility check.
+For this reason, **there is no `DELETED` event**. A direct or nested delete sends nothing to the broker, even for an unrestricted reader. A separate update to the parent can still produce `UPDATED` for that parent. The server-side [`onDeleteCommitted` callback](./controllers#after-commit-callbacks) remains available for a successful removal.
 
-Use the independent client refresh described above to remove inaccessible rows and cover suppressed or missed events. The server's authorization timer does not refresh the view.
+Checking historical visibility would require a separate retention policy, such as keeping an archived row or marking it deleted, together with rules for reading that retained state. Simfinity does not change the application's storage model for subscriptions. If your application models archival as a state transition, it follows the usual `UPDATED` rule. Readers whose list now excludes the record receive no signal.
+
+Refresh the initiating client's list after a successful delete mutation. Other clients should replace their lists on reconnect and on an independent schedule. This also removes records that moved out of scope and covers missed events. The server's authorization timer does not refresh the view.
 
 ## Transport contract
 
@@ -121,13 +121,12 @@ A future adapter for [Amazon MQ for RabbitMQ](https://docs.aws.amazon.com/amazon
 | --- | --- |
 | Save, including initial state assignment | `CREATED` |
 | Update or successful state transition | `UPDATED` |
-| Delete that removed a record | `DELETED` |
 
-The existing [after-commit lifecycle](./controllers#after-commit-callbacks) captures each operation, including nested entities. A transition uses only the transition callback path. Only the confirmed outer attempt publishes. A failed attempt, rollback, unconfirmed commit or externally owned native session emits nothing. Direct driver writes and embedded values have no independent lifecycle. No controller boilerplate or application-managed database transaction is needed.
+The existing [after-commit lifecycle](./controllers#after-commit-callbacks) captures these operations, including nested entities. A transition uses only the transition callback path. Only the confirmed outer attempt publishes. A failed attempt, rollback, unconfirmed commit or externally owned native session emits nothing. Direct driver writes and embedded values have no independent lifecycle. No controller boilerplate or application-managed database transaction is needed.
 
 Publication captures only the serialized ID, type and operation. Controller callbacks retain their usual detached records. The mutation does not await broker I/O or listeners. Keep transport entry points and error reporting nonblocking. Delivery latency includes broker transit, permission checks and any scoped read.
 
-Opening, renewing and checking a deletion execute the list policies without fetching rows. Each create or update requires at most one candidate lookup per active reader. Both bundled adapters pin the ID alongside the native scope and limit the result to one row. A custom adapter must honor `find`'s `requiredId` in addition to all predicates. There is no authorized-ID cache or list-size ceiling. Costs still depend on listener count, broker traffic, indexes, joins and policy work. The [physical scale test](https://github.com/simtlix/simfinity.js/blob/master/tests/integration/entity-changes-scale.test.js) checks the actual database commands with 5,000 visible rows.
+Opening and renewing a subscription execute the list policies without fetching rows. Each create or update requires at most one candidate lookup per active reader. Both bundled adapters pin the ID alongside the native scope and limit the result to one row. A custom adapter must honor `find`'s `requiredId` in addition to all predicates. There is no authorized-ID cache or list-size ceiling. Costs still depend on listener count, broker traffic, indexes, joins and policy work. The [physical scale test](https://github.com/simtlix/simfinity.js/blob/master/tests/integration/entity-changes-scale.test.js) checks the actual database commands with 5,000 visible rows.
 
 - Each subscription buffers up to 32 unverified candidates. Each runtime allows up to 64 outstanding publications. Excess work is dropped and reported. Buffered messages are checked when consumed. Cancelling the iterator discards them. Limit simultaneous subscriptions at the host.
 - `onError(error, phase)` receives server-side failures during `publish`, `subscribe`, `delivery` or `cleanup`. By default only the phase is logged. Keep operational errors private. Publishing failures cannot change a committed response.

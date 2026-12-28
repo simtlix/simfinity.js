@@ -1686,7 +1686,7 @@ Lifecycle writes in registered mutations or SQL's `withTransaction()` join the o
 
 ### Entity change subscriptions
 
-On MongoDB and PostgreSQL, configure an application-owned fanout transport once per runtime. The existing after-commit callbacks publish best-effort notifications for confirmed writes, including nested operations. Enable the generated subscription on the schemas that serve clients.
+On MongoDB and PostgreSQL, configure an application-owned fanout transport once per runtime. The existing after-commit callbacks publish best-effort notifications for confirmed creates and updates, including nested operations. Enable the generated subscription on the schemas that serve clients.
 
 ```javascript
 simfinity.configureEntityChanges({ namespace, revision, transport, onError });
@@ -1697,7 +1697,7 @@ const schema = simfinity.createSchema(null, null, null, { entityChanges: true })
 subscription { entityChanged(entityType: "Serie") }
 ```
 
-The result is only `CREATED`, `UPDATED` (including state transitions) or `DELETED`. The generated list applies its read permissions and `scope.find` to the candidate ID using the subscription context. Only unrestricted readers with row-independent ID access can receive deletions. Close affected streams on permission or schema changes. Refetch on each signal, reconnect and an independent schedule to cover lost visibility and suppressed events. See the [contract and configuration](docs/guide/entity-changes.md) and [two-process Core NATS and PostgreSQL adapters](examples/entity-changes/README.md). MongoDB with NATS runs without PostgreSQL.
+The result is `CREATED` or `UPDATED`. State transitions count as updates. The generated list applies its read permissions and `scope.find` to the candidate ID using the subscription context. [Physical deletes produce no event](docs/guide/entity-changes.md#why-deletes-have-no-event) because the committed row is gone and the list can no longer verify visibility. Close affected streams on permission or schema changes. Refetch on each signal, reconnect and an independent schedule to cover deletions and lost visibility. See the [contract and configuration](docs/guide/entity-changes.md) and [two-process Core NATS and PostgreSQL adapters](examples/entity-changes/README.md). MongoDB with NATS runs without PostgreSQL.
 
 ### Using Context in Controllers
 

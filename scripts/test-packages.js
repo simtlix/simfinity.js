@@ -2380,7 +2380,9 @@ runtime.configureEntityChanges({ namespace: 'app', transport });
 runtime.configureEntityChanges({ ...options, transport: { ...transport, subscribe() {} } });
 // @ts-expect-error Arbitrary message payloads are unsupported.
 transport.publish('route', { kind: 'CREATED', id: '1', payload: {} });
-transport.publish('route', { kind: 'DELETED', id: '1' });`;
+// @ts-expect-error A physical deletion is never a subscription event.
+transport.publish('route', { kind: 'DELETED', id: '1' });
+transport.publish('route', { kind: 'CREATED', id: '1' });`;
 
 const customQueryTypes = (name, runtimeType, singleton = false) => `import type { CreateSchemaOptions } from '${name}';
 import type { CreateSchemaOptions as CoreOptions } from '@simtlix/simfinity-core';

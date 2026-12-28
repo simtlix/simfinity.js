@@ -18,10 +18,11 @@ The adapters digest the route `[namespace, revision, typeName]` for safe
 naming. All tenants of one entity type share a route. Restrict broker access
 to trusted services because the internal JSON message includes a record ID.
 Each node uses its own GraphQL authorization rules and the generated list's
-`scope.find` with the original subscription context. Clients receive only an
-authorized change kind. A reader with any row filter receives no `DELETED`
-signal, even for a previously visible row. The example permits this signal
-for an administrator with unrestricted list access.
+`scope.find` with the original subscription context. Clients receive only
+`CREATED` or `UPDATED`. A state transition counts as an update.
+[Physical deletes](../../docs/guide/entity-changes.md#why-deletes-have-no-event)
+publish nothing, even for administrators. The removed row can no longer be
+checked through the subscriber's query.
 
 The host owns authentication and the lifetime of each subscription. Cancel
 affected streams with `await stream.return()` when the identity, role, scope
@@ -32,7 +33,7 @@ Delivery is best effort. Publication starts after commit. A broken listener
 ends the affected streams. The adapters discard malformed JSON without
 interrupting subscribers. Refetch the authorized view through generated queries
 after subscribing or reconnecting. Also refetch independently to catch missed
-events, scoped deletions and rows that have left the authorized view.
+events, deletions and rows that have left the authorized view.
 
 ## Core NATS
 

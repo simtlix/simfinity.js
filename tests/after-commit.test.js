@@ -265,7 +265,7 @@ describe('entity change publication on the controller commit boundary', () => {
       .toThrow(expect.objectContaining({ extensions: expect.objectContaining({ code: 'UNSUPPORTED_AFTER_COMMIT' }) }));
   });
 
-  it('publishes each joined write on the type route after release without waiting for the transport', async () => {
+  it('publishes joined creates, updates and transitions after release and skips deletions', async () => {
     const published = [];
     let release;
     const blocked = new Promise((resolve) => { release = resolve; });
@@ -287,7 +287,6 @@ describe('entity change publication on the controller commit boundary', () => {
       ['["example","v1","CommitParent"]', { kind: 'CREATED', id: '1' }, ['commit', 'release']],
       ['["example","v1","CommitParent"]', { kind: 'UPDATED', id: '1' }, ['commit', 'release']],
       ['["example","v1","CommitParent"]', { kind: 'UPDATED', id: '1' }, ['commit', 'release']],
-      ['["example","v1","CommitParent"]', { kind: 'DELETED', id: '1' }, ['commit', 'release']],
     ]);
   });
 
@@ -297,12 +296,23 @@ describe('entity change publication on the controller commit boundary', () => {
     f.adapter.toObject = vi.fn(() => { throw new Error('must not convert'); });
     f.records.set('1', { _id: '1', get sensitive() { throw new Error('must not inspect'); } });
     await f.tx.withTransaction(null, async session => {
-      const removed = await f.api.deleteObject('CommitParent', { id: '1' }, session);
-      removed._id = 'changed after capture';
+      const updated = await f.api.updateObject('CommitParent', { id: '1', name: 'new' }, session);
+      updated._id = 'changed after capture';
       expect(publish).not.toHaveBeenCalled();
     });
     expect(f.adapter.toObject).not.toHaveBeenCalled();
-    expect(publish).toHaveBeenCalledWith('["example","v1","CommitParent"]', { kind: 'DELETED', id: '1' });
+    expect(publish).toHaveBeenCalledWith('["example","v1","CommitParent"]', { kind: 'UPDATED', id: '1' });
+  });
+
+  it('does not capture a delete or enqueue a broker job even for an actual removal', async () => {
+    const publish = vi.fn();
+    const f = setup({ changes: changes(publish) });
+    f.records.set('1', { get _id() { throw new Error('delete must not capture an ID'); } });
+    const enqueue = vi.spyOn(f.adapter, 'enqueueAfterCommit');
+    await f.api.deleteObject('CommitParent', { id: '1' });
+    expect(f.records.has('1')).toBe(false);
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
   });
 
   it('caps blocked sends without a backlog and releases capacity after they settle', async () => {
@@ -350,15 +360,15 @@ describe('entity change publication on the controller commit boundary', () => {
     const publish = vi.fn();
     const f = setup({ changes: { ...changes(publish), onError: (error, phase) => reports.push([error, phase, f.events.slice()]) } });
     const error = new Error('ID capture failed');
-    const invalid = { get _id() { throw error; } };
+    const invalid = { _id: { valueOf() { throw error; } } };
     f.records.set('1', invalid);
     await expect(f.tx.withTransaction(null, async session => {
-      await f.api.deleteObject('CommitParent', { id: '1' }, session);
+      await f.api.updateObject('CommitParent', { id: '1', name: 'test' }, session);
       throw new Error('outer failure');
     })).rejects.toThrow('outer failure');
     expect(reports).toEqual([]);
     f.records.set('1', invalid);
-    await f.run('deleteparent', '1');
+    await f.run('updateparent', { id: '1', name: 'test' });
     expect(reports).toEqual([[error, 'publish', ['rollback', 'release', 'commit', 'release']]]);
     expect(publish).not.toHaveBeenCalled();
     f.records.set('1', { _id: '1', name: 'first' });

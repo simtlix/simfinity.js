@@ -199,6 +199,7 @@ for (const engine of ['mongodb', 'postgres']) {
       const Team = new GraphQLObjectType({
         name: 'Team', fields: { id: { type: GraphQLID }, area: { type: GraphQLString } },
       });
+      let scopeChecks = 0;
       const Task = new GraphQLObjectType({
         name: 'Task',
         fields: {
@@ -206,6 +207,7 @@ for (const engine of ['mongodb', 'postgres']) {
           team: { type: Team, extensions: { relation: { connectionField: 'teamId' } } },
         },
         extensions: { scope: { find: ({ args, context }) => {
+          scopeChecks++;
           args.team = { terms: [{ path: 'area', operator: 'EQ', value: context.user.area }] };
         } } },
       });
@@ -271,14 +273,25 @@ for (const engine of ['mongodb', 'postgres']) {
       expect(await next(stream)).toEqual(change('CREATED'));
       expect(await list()).toEqual([surviving]);
 
-      // Deleting even a visible task cannot prove row visibility after commit.
-      await run(`mutation { deletetask(id:"${surviving}"){id} }`);
+      // Deleting a visible or hidden row neither publishes nor checks subscriber visibility.
+      published.length = 0;
+      scopeChecks = 0;
+      const removed = await run(`mutation {
+        visible: deletetask(id:"${surviving}"){id}
+        hidden: deletetask(id:"${second}"){id}
+      }`);
+      expect(removed).toEqual({ visible: { id: surviving }, hidden: { id: second } });
+      expect(published).toEqual([]);
+      expect(scopeChecks).toBe(0);
       expect(await list()).toEqual([]);
       const replacement = await add(other.id);
       expect(await next(stream)).toEqual(change('CREATED'));
       await edit(replacement);
       expect(await next(stream)).toEqual(change('UPDATED'));
-      expect(published).toContainEqual({ route, event: { kind: 'DELETED', id: surviving } });
+      expect(published).toEqual([
+        { route, event: { kind: 'CREATED', id: replacement } },
+        { route, event: { kind: 'UPDATED', id: replacement } },
+      ]);
       expect(errors).toEqual([]);
       const pending = next(stream);
       await stream.return();

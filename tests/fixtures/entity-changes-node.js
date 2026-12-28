@@ -7,6 +7,7 @@ import { auth, createMongoAdapter, createRuntime } from '@simtlix/simfinity-js';
 const createNode = async (dbName, broker, sql) => {
   const runtime = sql?.runtime ?? createRuntime(createMongoAdapter());
   const published = new EventEmitter();
+  let publishCalls = 0;
   let user = { id: 'viewer', role: 'reader', tenant: 'alpha', area: 'public' };
   let stream;
   const errors = broker.errors;
@@ -16,6 +17,7 @@ const createNode = async (dbName, broker, sql) => {
     transport: {
       subscribe: (...args) => broker.transport.subscribe(...args),
       async publish(...args) {
+        publishCalls++;
         await broker.transport.publish(...args);
         published.emit('sent');
       },
@@ -84,15 +86,16 @@ const createNode = async (dbName, broker, sql) => {
       schema = build([]);
     },
     read: (source) => graphql({ schema, source, contextValue: { user } }),
-    async write(source) {
+    async write(source, expectPublication = true) {
       // A mutation does not await its publication. Synchronize test steps on
       // broker acceptance so an offline write precedes the next subscription.
+      const before = publishCalls;
       const [result] = await Promise.all([
         graphql({ schema, source, contextValue: { user: { role: 'writer' } } }),
-        once(published, 'sent', { signal: AbortSignal.timeout(5000) }),
+        expectPublication && once(published, 'sent', { signal: AbortSignal.timeout(5000) }),
       ]);
       if (result.errors) throw result.errors[0];
-      return result.data;
+      return expectPublication ? result.data : { data: result.data, publications: publishCalls - before };
     },
     cancel,
     async close(drop = false) {

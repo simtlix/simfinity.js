@@ -47,7 +47,7 @@ import { UnauthenticatedError, ForbiddenError, createAuthError } from './errors.
 import { isPolicyExpression, createRuleFromExpression, evaluateExpression } from './expressions.js';
 import { collectQueryPathEntries, walkQueryPath } from '../query-plan.js';
 import { relationFieldOwners } from '../relation-owners.js';
-import { changeRules, contextRules } from './entity-changes.js';
+import { changeRules } from './entity-changes.js';
 import { isThenable } from './thenable.js';
 import {
   hasOperationEntry, isGeneratedMutationRoot, OPERATION_ENTRY_PROTOCOL, recordOperationEntry,
@@ -122,9 +122,6 @@ export {
  * @returns {Function[]} Array of rule functions
  */
 const normalizeRule = (rule) => {
-  // Preserve the known row-independent grant for checks without a parent.
-  if (rule === true) return [allow()];
-
   if (typeof rule === 'function') {
     return [rule];
   }
@@ -433,7 +430,6 @@ export const createAuthPlugin = (permissions, options = {}) => {
   // wrapped field keeps `{ resolver, check, key }`: its wrapper, and the check and permission key an
   // operation entry needs.
   const wrappers = new WeakMap();
-  const guardedIds = new WeakSet();
   // Identifies this instance's entries on the generated mutation roots.
   const instanceToken = Symbol('simfinity auth plugin instance');
   let warnedAboutQueryRoot = false;
@@ -567,7 +563,6 @@ export const createAuthPlugin = (permissions, options = {}) => {
 
         const rules = getFieldRules(permissions, typeName, fieldName);
         const query = field.extensions?.simfinityQuery;
-        if (fieldName === 'id' && rules?.some(rule => !contextRules.has(rule))) guardedIds.add(field);
         const sourceRules = changeRules(schema, field);
         if (sourceRules !== undefined) {
           if (sourceRules) subscription = { sourceRules, check: createFieldCheck(`${typeName}.${fieldName}`, rules) };
@@ -586,7 +581,7 @@ export const createAuthPlugin = (permissions, options = {}) => {
       }
     }
 
-    if (subscription) subscription.sourceRules.push({ check: subscription.check, guardedIds });
+    if (subscription) subscription.sourceRules.push(subscription.check);
     processedSchemas.add(schema);
     authorizedSchemas.add(schema);
   };

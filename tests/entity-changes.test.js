@@ -77,7 +77,7 @@ describe('generated entity changes', () => {
     const result = introspectionFromSchema(schema).__schema;
     expect(result.subscriptionType.name).toBe('Subscription');
     expect(result.types.find(t => t.name === 'EntityChangeKind').enumValues.map(v => v.name))
-      .toEqual(['CREATED', 'UPDATED', 'DELETED']);
+      .toEqual(['CREATED', 'UPDATED']);
     expect(Object.keys(schema.getSubscriptionType().getFields())).toEqual(['entityChanged']);
     expect(printSchema(schema)).toContain('entityChanged(entityType: String!): EntityChangeKind!');
     expect(buildClientDescriptor(schema)).toEqual(buildClientDescriptor(ordinary));
@@ -163,15 +163,13 @@ describe('generated entity changes', () => {
     const pending = stream.next();
     f.emit('UPDATED', 'a', 'r2');
     f.emit('UPDATED', 'b');
-    f.emit('DELETED', 'never-visible');
     f.rows.push({ _id: 'c', team: 'alpha', title: 'classified' });
     f.emit('CREATED', 'c');
     expect(await pending).toEqual(change('CREATED'));
     f.rows[0].team = 'beta';
     f.emit('UPDATED', 'a');
-    f.emit('DELETED', 'a');
     f.rows.pop();
-    f.emit('DELETED', 'c');
+    f.emit('UPDATED', 'c');
     f.rows.push({ _id: 'd', team: 'alpha' });
     f.emit('CREATED', 'd');
     expect(await stream.next()).toEqual(change('CREATED'));
@@ -241,30 +239,15 @@ describe('entity change delivery boundaries', () => {
     await Promise.all([a.return(), b.return()]);
   });
 
-  it('delivers a delete only for a reader with unrestricted list visibility', async () => {
-    const f = fixture();
-    const schema = f.build();
-    const reader = await f.open(schema);
-    const all = await f.open(schema, 'Book', { ...f.current.context, all: true });
+  it('rejects a broker deletion even for an unrestricted reader without a candidate lookup', async () => {
+    const find = vi.fn(() => [{ _id: 'other' }]);
+    const f = fixture({ adapter: { find } });
+    const stream = await f.open(f.build(), 'Book', { ...f.current.context, all: true });
     f.emit('DELETED', 'gone');
-    f.rows.push({ _id: 'other', team: 'alpha' });
-    f.emit('CREATED', 'other');
-    expect(await Promise.all([reader.next(), all.next()])).toEqual([change('CREATED'), change('DELETED')]);
-    await Promise.all([reader.return(), all.return()]);
-  });
-
-  it('treats a literal true ID grant like allow() for an unrestricted reader', async () => {
-    const f = fixture({ plugin: false });
-    f.current.context.all = true;
-    const schema = f.build();
-    auth.createAuthPlugin({
-      Subscription: { entityChanged: true }, RootQueryType: { books: true }, Book: { id: true },
-    }).onSchemaChange({ schema });
-    const stream = await f.open(schema);
-    f.emit('DELETED', 'gone');
-    f.rows.push({ _id: 'other', team: 'alpha' });
-    f.emit('CREATED', 'other');
-    expect(await stream.next()).toEqual(change('DELETED'));
+    f.emit('UPDATED', 'other');
+    expect(await stream.next()).toEqual(change('UPDATED'));
+    expect(find).toHaveBeenCalledTimes(1);
+    expect(f.errors.map(entry => entry.phase)).toEqual(['delivery']);
     await stream.return();
   });
 
@@ -284,33 +267,17 @@ describe('entity change delivery boundaries', () => {
     await fresh.return();
   });
 
-  it.each(['*', 'id'])('suppresses deletion when any plugin may depend on the row for %s', async field => {
+  it.each(['*', 'id'])('checks row-dependent %s grants even when the ID sort is allowed', async field => {
     const f = fixture();
-    f.current.context.all = true;
     const schema = f.build();
-    // This rule authorizes the sort path, but the deleted row might have been private.
     auth.createAuthPlugin({ Book: { [field]: parent => !parent?.private } },
       { defaultPolicy: 'ALLOW' }).onSchemaChange({ schema });
     const stream = await f.open(schema);
-    expect(stream.errors).toBeUndefined();
-    f.emit('DELETED', 'private');
-    f.rows.push({ _id: 'four', team: 'alpha' });
-    f.emit('CREATED', 'four');
+    f.rows.push({ _id: 'a', team: 'alpha', private: true }, { _id: 'b', team: 'alpha' });
+    f.emit('UPDATED', 'a');
+    f.emit('CREATED', 'b');
     expect(await stream.next()).toEqual(change('CREATED'));
     await stream.return();
-  });
-
-  it.each([{ title: { value: 'private' } }, { team: { operator: 'NE', value: 'alpha' } },
-    { team: { value: 'alpha', operator: 'EQ', terms: [] } }])('suppresses deletions under additional or unsupported predicates %j', async extra => {
-    const f = fixture();
-    f.type.extensions.scope.find = ({ args }) => Object.assign(args, { team: { value: 'alpha' } }, extra);
-    const stream = await f.open(f.build());
-    expect(stream.errors).toBeUndefined();
-    const pending = stream.next();
-    f.emit('DELETED', 'gone');
-    await new Promise(resolve => { setImmediate(resolve); });
-    await stream.return();
-    expect(await pending).toMatchObject({ done: true });
   });
 
   it('ignores malformed transport messages without closing a listener or leaking their contents', async () => {
@@ -437,7 +404,7 @@ describe('entity change delivery boundaries', () => {
     f.rows.push({ _id: 'ok', team: 'alpha' });
     const stream = await f.open(f.build());
     f.emit('UPDATED', 'ok');
-    for (let i = 0; i < 100; i++) f.emit('DELETED', String(i));
+    for (let i = 0; i < 100; i++) f.emit('UPDATED', String(i));
     expect(f.errors.some(({ error }) => error.extensions?.code === 'ENTITY_CHANGE_LIMIT')).toBe(true);
     expect(await stream.next()).toEqual(change('UPDATED'));
     expect(f.listeners.size).toBe(1);
@@ -457,7 +424,6 @@ describe('entity change delivery boundaries', () => {
     const stream = await f.open(f.build());
     expect(stream.errors).toBeUndefined();
     f.emit('UPDATED', 'private');
-    f.emit('DELETED', 'private');
     f.emit('CREATED', 'visible');
     expect(await stream.next()).toEqual(change('CREATED'));
     expect(find).toHaveBeenCalledTimes(2);

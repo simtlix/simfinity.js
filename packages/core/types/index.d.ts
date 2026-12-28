@@ -368,7 +368,7 @@ export interface AfterCommitOptions {
 }
 
 /** Committed state-machine transitions are updates. */
-export type EntityChangeKind = 'CREATED' | 'UPDATED' | 'DELETED';
+export type EntityChangeKind = 'CREATED' | 'UPDATED';
 type EntityChangeMessage = { kind: EntityChangeKind; id: string };
 type EntityChangeCleanup = () => void | Promise<void>;
 

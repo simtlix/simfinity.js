@@ -2,12 +2,12 @@ import {
   GraphQLEnumType, GraphQLID, GraphQLNonNull, GraphQLObjectType, GraphQLString,
   execute, getNamedType, getNullableType, parse,
 } from 'graphql';
-import { authorizeChanges, permitsDeletedId } from './auth/entity-changes.js';
+import { authorizeChanges } from './auth/entity-changes.js';
 import { ForbiddenError } from './auth/errors.js';
 import { discardThenable, isThenable } from './auth/thenable.js';
 import SimfinityError from './errors/simfinity.error.js';
 
-const kinds = { save: 'CREATED', update: 'UPDATED', state_changed: 'UPDATED', delete: 'DELETED' };
+const kinds = { save: 'CREATED', update: 'UPDATED', state_changed: 'UPDATED' };
 const allowed = new Set(Object.values(kinds));
 const keys = new Set(['transport', 'namespace', 'revision', 'onError']);
 const plain = value => value !== null && typeof value === 'object'
@@ -75,21 +75,12 @@ export const changeProbe = info => probes.get(info?.operation);
 const checkList = async (schema, document, contextValue, candidate) => {
   const operation = { ...document.definitions[0] };
   let checked = false;
-  let deletion = false;
-  probes.set(operation, (type, args, find) => {
+  probes.set(operation, (args, find) => {
     const { pagination, sort } = args;
     if (pagination?.page !== 1 || pagination.size !== 1 || pagination.count
       || sort?.terms?.length !== 1 || sort.terms[0]?.field !== 'id' || sort.terms[0].order !== 'ASC') deny();
     checked = true;
-    if (!candidate) return [];
-    if (candidate.kind === 'DELETED') {
-      // A missing row cannot prove past visibility. Only readers of the entire
-      // list with row-independent ID permissions can learn about a deletion.
-      deletion = plain(args) && Reflect.ownKeys(args).every(key => key === 'sort' || key === 'pagination')
-        && permitsDeletedId(schema, type);
-      return [];
-    }
-    return find(candidate.id);
+    return candidate ? find(candidate.id) : [];
   });
   let result;
   try {
@@ -100,7 +91,7 @@ const checkList = async (schema, document, contextValue, candidate) => {
   const rows = result.data?.rows;
   if (!checked || result.errors || !Array.isArray(rows)) deny();
   if (!candidate) return true;
-  return candidate.kind === 'DELETED' ? deletion : rows.length === 1 && rows[0]?.id === candidate.id;
+  return rows.length === 1 && rows[0]?.id === candidate.id;
 };
 
 // Only unverified candidates are buffered. Never close the stream or disclose a denial
@@ -205,7 +196,7 @@ const listen = async (config, channel, read, source) => {
 const subscription = (config, lists) => {
   const source = Symbol('authorized change');
   const kind = new GraphQLEnumType({
-    name: 'EntityChangeKind', values: { CREATED: {}, UPDATED: {}, DELETED: {} },
+    name: 'EntityChangeKind', values: { CREATED: {}, UPDATED: {} },
   });
   return new GraphQLObjectType({
     name: 'Subscription',

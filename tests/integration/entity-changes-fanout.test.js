@@ -42,7 +42,10 @@ describe.each([
       additem(input: { tenant: "${tenant}", area: "${area}", title: "${title}" }) { id }
     }`);
     const edit = (id, title) => a('write', `mutation { updateitem(input: { id: "${id}", title: "${title}" }) { id } }`);
-    const remove = (id) => a('write', `mutation { deleteitem(id: "${id}") { id } }`);
+    const remove = async (id) => {
+      const result = await a('write', `mutation { deleteitem(id: "${id}") { id } }`, false);
+      expect(result).toEqual({ data: { deleteitem: { id } }, publications: 0 });
+    };
     const both = async (kind) => expect(await Promise.all([a('next'), b('next')])).toEqual([event(kind), event(kind)]);
     const change = async (values) => {
       await b('change', values);
@@ -67,22 +70,20 @@ describe.each([
       expect(await b('read', '{ items { title } }')).toEqual({ data: { items: [{ title: 'changed' }] } });
       expect((await b('read', '{ items { tenant } }')).errors).toHaveLength(1);
 
-      // Even a formerly visible row has no post-delete proof for a scoped reader.
+      // Both scoped readers see the replacement as the next event after the deletion.
       await remove(id);
       const { additem: disposable } = await add('alpha', 'public', 'replacement');
       await both('CREATED');
       expect(await b('read', '{ items { title } }')).toEqual({ data: { items: [{ title: 'replacement' }] } });
 
-      // On the same delete, B's unrestricted reader gets DELETED while A's
-      // scoped reader sees only the subsequent authorized create.
+      // A scoped reader and an unrestricted admin also see only the subsequent create.
       await change({ role: 'admin' });
       expect(await b('open')).toEqual([]);
       await remove(disposable.id);
-      expect(await b('next')).toEqual(event('DELETED'));
-      await change({ role: 'reader' });
-      expect(await b('open')).toEqual([]);
       const { additem: current } = await add('alpha', 'public', 'new');
       await both('CREATED');
+      await change({ role: 'reader' });
+      expect(await b('open')).toEqual([]);
 
       // A has no listeners. B can still subscribe and obtain current data.
       expect(await a('cancel')).toEqual(idle);

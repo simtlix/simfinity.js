@@ -259,7 +259,7 @@ describe.each(modes)('after-commit on %s', (mode) => {
       expect(rows).toHaveLength(1);
     });
 
-    it('separates state actions from updates and notifies only actual deletions', async () => {
+    it('publishes transitions as updates and keeps actual deletes private to the controller', async () => {
       const added = await add({ name: 'initial' });
       expect(added.errors).toBeUndefined();
       const id = added.data.addparent.id;
@@ -270,7 +270,7 @@ describe.each(modes)('after-commit on %s', (mode) => {
       expect((await run('mutation($input:CommitDBParentInputForUpdate!){publish_parent(input:$input){state}}', { input: { id } })).errors).toBeUndefined();
       for (let i = 0; i < 2; i++) expect((await run('mutation($id:ID!){deleteparent(id:$id){id}}', { id })).errors).toBeUndefined();
       expect(notices).toEqual([['update', 'updated'], ['state', 'publish', 20], ['delete', 'updated']]);
-      expect(published).toEqual(['CREATED', 'UPDATED', 'UPDATED', 'DELETED'].map((kind) => [route(Parent), { kind, id }]));
+      expect(published).toEqual(['CREATED', 'UPDATED', 'UPDATED'].map((kind) => [route(Parent), { kind, id }]));
     });
 
     it('keeps committed writes successful when callback/reporter fail and continues the queue', async () => {
@@ -285,7 +285,7 @@ describe.each(modes)('after-commit on %s', (mode) => {
       expect(JSON.stringify(logger.mock.calls)).not.toContain('private callback');
     });
 
-    it('keeps child add/update/delete notifications when the parent transitions', async () => {
+    it('keeps child callbacks and excludes nested deletes from the transport when a parent transitions', async () => {
       const created = await run('mutation {addparent(input:{name:"parent",children:{added:[{name:"keep"},{name:"remove"}]}}){id state children{id name}}}');
       expect(created.errors).toBeUndefined();
       const { id, children } = created.data.addparent;
@@ -314,7 +314,6 @@ describe.each(modes)('after-commit on %s', (mode) => {
       expect(published).toEqual([
         [route(Child), { kind: 'CREATED', id: result.data.publish_parent.children.find((item) => item.name === 'new').id }],
         [route(Child), { kind: 'UPDATED', id: children.find((item) => item.name === 'keep').id }],
-        [route(Child), { kind: 'DELETED', id: children.find((item) => item.name === 'remove').id }],
         [route(Parent), { kind: 'UPDATED', id }],
       ]);
     });

@@ -93,7 +93,7 @@ runtime.configureEntityChanges({ namespace, revision, transport, onError });
 const schema = runtime.createSchema(null, null, null, { entityChanges: true });
 ```
 
-Available on the MongoDB and PostgreSQL facades and on `createRuntime()`, `createSQL()` and `createPostgres()` instances. Configure once to publish from confirmed lifecycle callbacks. Only `onError` is optional. Use the schema flag to expose `Subscription.entityChanged(entityType: String!): EntityChangeKind!`. The subscription uses its GraphQL context, generated list permissions and `scope.find`. The host closes affected streams on permission or schema changes. Deletions require unrestricted list access and row-independent ID permissions. See [entity change subscriptions](/guide/entity-changes) for the two transport methods, context lifetime, authorization, failure handling and capacity limits.
+Available on the MongoDB and PostgreSQL facades and on `createRuntime()`, `createSQL()` and `createPostgres()` instances. Configure once to publish from confirmed lifecycle callbacks. Only `onError` is optional. Use the schema flag to expose `Subscription.entityChanged(entityType: String!): EntityChangeKind!`. The subscription uses its GraphQL context, generated list permissions and `scope.find`. The host closes affected streams on permission or schema changes. The only results are `CREATED` and `UPDATED`, including state transitions as updates. [Deletes produce no event](/guide/entity-changes#why-deletes-have-no-event). See [entity change subscriptions](/guide/entity-changes) for the two transport methods, context lifetime, authorization, failure handling and capacity limits.
 
 ## configureAfterCommit
 

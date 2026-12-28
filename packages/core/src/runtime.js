@@ -3616,7 +3616,7 @@ const buildRootQuery = (name, includedTypes, aggregationResultType = QLTypeAggre
             const params = await prepareRead(type, args, context, 'find');
             const probe = changeProbe(info);
             if (probe) {
-              return probe(type.gqltype, params.args, requiredId => adapter.find(type.model, type.gqltype,
+              return probe(params.args, requiredId => adapter.find(type.model, type.gqltype,
                 params.args, null, { requiredId, context }));
             }
             return readList(type, params, parent, info, context);
