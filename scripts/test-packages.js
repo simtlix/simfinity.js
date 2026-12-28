@@ -2374,6 +2374,16 @@ const options: EntityChangeOptions = {
   onError(error, phase) { const source: 'publish' | 'subscribe' | 'delivery' | 'cleanup' = phase; void [source, error]; },
 };
 runtime.configureEntityChanges(options);
+runtime.configureEntityChanges({
+  ...options,
+  partition: ({ record }) => ({ tenant: String(record.tenant) }),
+  async refresh(context, entityType) {
+    const access = await options.refresh(context, entityType);
+    return access && { ...access, partition: { tenant: 'east' } };
+  },
+});
+// @ts-expect-error Only trusted string equality fields can prove the deletion audience.
+runtime.configureEntityChanges({ ...options, partition: () => ({ tenant: 1 }) });
 ${singleton ? 'configureEntityChanges(options);' : ''}
 runtime.createSchema(null, null, null, { entityChanges: true });
 // @ts-expect-error The schema flag is a boolean.

@@ -369,6 +369,8 @@ export interface AfterCommitOptions {
 
 /** Committed state-machine transitions are updates. */
 export type EntityChangeKind = 'CREATED' | 'UPDATED' | 'DELETED';
+/** An object asserts that these stored String equalities determine the complete deletion audience. */
+type EntityChangePartition = string | Readonly<Record<string, string>>;
 type EntityChangeMessage = { kind: EntityChangeKind; id: string };
 type EntityChangeCleanup = () => void | Promise<void>;
 type EntityChangeAccess = {
@@ -376,7 +378,7 @@ type EntityChangeAccess = {
   subject: string;
   /** Changes when the principal's effective grants or scope inputs change. Never sent to the broker. */
   scopeKey: string;
-  partition: string;
+  partition: EntityChangePartition;
   revision: string;
   /** The exact active schema for this subject and partition, including any schema variant. */
   schema: GraphQLSchema;
@@ -398,8 +400,8 @@ export interface EntityChangeOptions {
   /** The deployed schema and authorization policy revision. */
   revision: string;
   transport: EntityChangeTransport;
-  /** Select a trusted partition for the committed record. Return null to skip publication. */
-  partition(input: { entityType: string; record: any; context: any }): string | null;
+  /** Return null to skip, a routing string, or the exact scope fields of the committed record for deletions. */
+  partition(input: { entityType: string; record: any; context: any }): EntityChangePartition | null;
   /** Reauthenticate and provide the current access context and revision. Return null to deny. */
   refresh(context: any, entityType: string): EntityChangeAccess | Promise<EntityChangeAccess>;
   onError?(error: unknown, phase: 'publish' | 'subscribe' | 'delivery' | 'cleanup'): void | Promise<void>;
@@ -910,6 +912,7 @@ export interface DatabaseAdapter<Model = any, Session = any> {
    * `session`, honor `options.requiredId` and accept `options.context`: the runtime reads through
    * `find` with the caller's session to check, before a hook runs, whether the caller can read a
    * record whose version is stale.
+   * Entity change subscriptions also require find to enforce requiredId alongside every list filter.
    */
   find(model: Model, type: GraphQLObjectType, args: any, session?: Session | null, options?: { requiredId?: any; context?: any }): any;
   count(model: Model, type: GraphQLObjectType, args: any, session?: Session | null): Promise<number> | number;

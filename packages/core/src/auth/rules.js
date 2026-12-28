@@ -1,4 +1,5 @@
 import { UnauthenticatedError, ForbiddenError } from './errors.js';
+import { contextRules } from './entity-changes.js';
 import { normalizeObjectId } from './object-id.js';
 import { isThenable, discardThenable } from './thenable.js';
 
@@ -44,6 +45,12 @@ const ruleFromCheck = (check) => {
   return rule;
 };
 
+const contextRule = check => {
+  const rule = ruleFromCheck(check);
+  contextRules.add(rule);
+  return rule;
+};
+
 const unauthenticated = () => new UnauthenticatedError('You must be logged in to access this resource');
 
 // Built-in checks are synchronous, so they cannot wait for a path that yields a promise or another
@@ -82,7 +89,7 @@ const readPath = (obj, pathOrFn) => {
  */
 export const requireAuth = (userPath = 'user') => {
   validatePath('userPath', userPath);
-  return ruleFromCheck((_parent, _args, ctx) => {
+  return contextRule((_parent, _args, ctx) => {
     if (!ctx) return unauthenticated;
     const user = readPath(ctx, userPath);
     if (user === pending) return pendingValue;
@@ -113,7 +120,7 @@ export const requireRole = (role, options = {}) => {
   validatePath('rolePath', rolePath);
   const forbidden = () => new ForbiddenError(`Requires role: ${roles.join(' or ')}`);
 
-  return ruleFromCheck((_parent, _args, ctx) => {
+  return contextRule((_parent, _args, ctx) => {
     if (!ctx) return unauthenticated;
     const user = readPath(ctx, userPath);
     if (user === pending) return pendingValue;
@@ -166,7 +173,7 @@ export const requirePermission = (permission, options = {}) => {
   validatePath('userPath', userPath);
   validatePath('permissionsPath', permissionsPath);
 
-  return ruleFromCheck((_parent, _args, ctx) => {
+  return contextRule((_parent, _args, ctx) => {
     if (!ctx) return unauthenticated;
     const user = readPath(ctx, userPath);
     if (user === pending) return pendingValue;
@@ -338,7 +345,9 @@ export const createRule = (predicate, errorMessage = 'Access denied', errorCode 
  * @returns {Function} Rule function that always returns true
  */
 export const allow = () => {
-  return () => true;
+  const rule = () => true;
+  contextRules.add(rule);
+  return rule;
 };
 
 /**

@@ -143,7 +143,7 @@ These checks mutate data. Use the isolated example Compose projects or a disposa
 
 ## Entity change subscriptions
 
-`tests/entity-changes.test.js` exercises native GraphQL subscriptions and schema identity, authorization, membership and cancellation. The after-commit suites check publication. With disposable PostgreSQL and replica-set MongoDB URIs, `tests/integration/entity-changes-fanout.test.js` runs two API processes with each persistence engine and the external adapter under `examples/entity-changes/`.
+`tests/entity-changes.test.js` exercises native GraphQL subscriptions and schema identity, authorization, deletion and cancellation. The after-commit suites check publication. With disposable PostgreSQL and replica-set MongoDB URIs, `tests/integration/entity-changes-scale.test.js` checks candidate reads on 5,000 rows and `tests/integration/entity-changes-fanout.test.js` exercises two API processes. For MongoDB and Core NATS, install the private example dependencies using `npm ci --prefix examples/entity-changes` and set `SIMFINITY_NATS_URL` alongside `SIMFINITY_MONGODB_URI`. This case runs without PostgreSQL.
 
 ## Committed controller callbacks
 

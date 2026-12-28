@@ -293,6 +293,23 @@ describe('entity change publication on the controller commit boundary', () => {
     ]);
   });
 
+  it('rejects attempts to route a deletion using a different partition from the removed record', async () => {
+    const publish = vi.fn();
+    const onError = vi.fn();
+    const f = setup({ changes: {
+      ...changes(publish), onError,
+      partition({ record }) {
+        record.name = 'unrelated';
+        return { name: record.name };
+      },
+    } });
+    f.records.set('1', { _id: '1', name: 'private' });
+    expect((await f.run('deleteparent', '1')).name).toBe('private');
+    expect(f.driver.commit).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(expect.any(Error), 'publish');
+    expect(publish).not.toHaveBeenCalled();
+  });
+
   it('caps blocked sends without a backlog and releases capacity after they settle', async () => {
     const hold = Promise.withResolvers();
     const sent = [];

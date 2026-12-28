@@ -93,7 +93,7 @@ runtime.configureEntityChanges({ namespace, revision, transport, partition, refr
 const schema = runtime.createSchema(null, null, null, { entityChanges: true });
 ```
 
-Available on the MongoDB and PostgreSQL facades and on `createRuntime()`, `createSQL()` and `createPostgres()` instances. Configure once to publish from confirmed lifecycle callbacks. Only `onError` is optional. Use the schema flag to expose `Subscription.entityChanged(entityType: String!): EntityChangeKind!`. See [entity change subscriptions](/guide/entity-changes) for the two transport methods, trusted partition selection, current identity and policy requirements, failure handling and capacity limits.
+Available on the MongoDB and PostgreSQL facades and on `createRuntime()`, `createSQL()` and `createPostgres()` instances. Configure once to publish from confirmed lifecycle callbacks. Only `onError` is optional. Use the schema flag to expose `Subscription.entityChanged(entityType: String!): EntityChangeKind!`. A string partition supports current visibility checks. The exact equality object form can also authorize deletion. See [entity change subscriptions](/guide/entity-changes) for the two transport methods, trusted partition selection, current identity and policy requirements, failure handling and capacity limits.
 
 ## configureAfterCommit
 

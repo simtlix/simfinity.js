@@ -1697,7 +1697,7 @@ const schema = simfinity.createSchema(null, null, null, { entityChanges: true })
 subscription { entityChanged(entityType: "Serie") }
 ```
 
-The result is only `CREATED`, `UPDATED` (including state transitions) or `DELETED`. Refetch the authorized list on every signal and reconnect. The native auth plugin, current identity and schema revision, and generated list visibility checks are required. This first implementation supports bounded views of up to 999 visible rows at the default page limit. See the [contract and configuration](docs/guide/entity-changes.md) and [two-process transport example](examples/entity-changes/README.md).
+The result is only `CREATED`, `UPDATED` (including state transitions) or `DELETED`. The native auth plugin checks current access and the generated list scope. Each create or update checks just the candidate ID. Deletion requires an exact, trusted equality partition. Refetch on each signal, reconnect and an independent schedule to cover lost visibility and suppressed events. See the [contract and configuration](docs/guide/entity-changes.md) and [two-process Core NATS and PostgreSQL adapters](examples/entity-changes/README.md). MongoDB with NATS runs without PostgreSQL.
 
 ### Using Context in Controllers
 

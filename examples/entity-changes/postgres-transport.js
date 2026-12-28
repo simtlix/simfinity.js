@@ -24,12 +24,10 @@ export const createPostgresTransport = (pool, maxRoutes = 8) => {
     client.on('end', () => close(new Error('Notification connection closed')));
     client.on('notification', (message) => {
       if (message.channel !== channel) return;
-      try {
-        const event = JSON.parse(message.payload);
-        for (const subscriber of entry.subscribers) subscriber.receive(event);
-      } catch (error) {
-        close(error);
-      }
+      // Invalid bytes must not turn private traffic into visible disconnects.
+      let event;
+      try { event = JSON.parse(message.payload); } catch { return; }
+      for (const subscriber of entry.subscribers) subscriber.receive(event);
     });
     try {
       await client.query(`LISTEN "${channel}"`);

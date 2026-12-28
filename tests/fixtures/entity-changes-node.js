@@ -1,39 +1,29 @@
 import { EventEmitter, once } from 'node:events';
 import { GraphQLID, GraphQLObjectType, GraphQLString, graphql, parse, subscribe } from 'graphql';
 import mongoose from 'mongoose';
-import pg from 'pg';
 import { auth, createMongoAdapter, createRuntime } from '@simtlix/simfinity-js';
-import { createPostgres } from '@simtlix/simfinity-postgres';
-import { createPostgresTransport } from '../../examples/entity-changes/postgres-transport.js';
-import { isEntryPoint } from '../../scripts/cli.js';
 
-// Each process owns its schema, identity store, database connection and notification pool.
-export const createNode = async (dbName, engine) => {
-  const db = engine === 'postgres' ? new pg.Pool({ connectionString: process.env.SIMFINITY_POSTGRES_URI }) : null;
-  const runtime = db ? createPostgres({ pool: db, schema: dbName }) : createRuntime(createMongoAdapter());
-  const pool = new pg.Pool({ connectionString: process.env.SIMFINITY_POSTGRES_URI, connectionTimeoutMillis: 3000 });
-  const transport = createPostgresTransport(pool);
+// Each process owns its schema, identity store, database and broker connections.
+const createNode = async (dbName, broker, sql) => {
+  const runtime = sql?.runtime ?? createRuntime(createMongoAdapter());
   const published = new EventEmitter();
   let user = { id: 'viewer', role: 'reader', tenant: 'alpha', area: 'public', revision: 'v1' };
   let stream;
-  let client;
-  const errors = [];
-  // On the read-only second node this pool acquires only the LISTEN connection.
-  pool.on('acquire', (connection) => { client = connection; });
-  pool.on('error', (error) => errors.push(error.message));
+  const errors = broker.errors;
   runtime.configureEntityChanges({
     namespace: dbName,
     revision: 'v1',
     transport: {
-      ...transport,
+      subscribe: (...args) => broker.transport.subscribe(...args),
       async publish(...args) {
-        await transport.publish(...args);
+        await broker.transport.publish(...args);
         published.emit('sent');
       },
     },
-    partition: ({ record }) => record.tenant,
+    partition: ({ record }) => ({ tenant: record.tenant, area: record.area }),
     refresh: async (context) => context.user.id === user.id ? {
-      schema, subject: user.id, scopeKey: JSON.stringify([user.area, user.role]), context: { user }, partition: user.tenant, revision: user.revision,
+      schema, subject: user.id, scopeKey: JSON.stringify([user.area, user.role]), context: { user },
+      partition: { tenant: user.tenant, area: user.area }, revision: user.revision,
     } : null,
     onError: (error) => errors.push(error.message),
   });
@@ -49,7 +39,7 @@ export const createNode = async (dbName, engine) => {
     },
     extensions: { scope: { find: scope, get_by_id: scope } },
   });
-  const connection = db ? null : mongoose.createConnection();
+  const connection = sql ? null : mongoose.createConnection();
   const model = connection?.model('Item', new mongoose.Schema({ title: String, tenant: String, area: String })) ?? null;
   if (connection) runtime.preventCreatingCollection(true);
   runtime.connect(model, Item, 'item', 'items');
@@ -75,12 +65,14 @@ export const createNode = async (dbName, engine) => {
       return [];
     },
     next: () => stream.next(),
-    disconnect: () => client.end(),
+    disconnect: () => broker.disconnect(),
+    malformed: () => broker.malformed(),
+    listeners: () => broker.listeners(),
     change: (values) => { user = { ...user, ...values }; },
     read: (source) => graphql({ schema, source, contextValue: { user } }),
     async write(source) {
       // A mutation does not await its publication. Synchronize test steps on
-      // broker acceptance so an offline write really precedes a new LISTEN.
+      // broker acceptance so an offline write precedes the next subscription.
       const [result] = await Promise.all([
         graphql({ schema, source, contextValue: { user: { role: 'writer' } } }),
         once(published, 'sent', { signal: AbortSignal.timeout(5000) }),
@@ -91,32 +83,34 @@ export const createNode = async (dbName, engine) => {
     async cancel() {
       await stream?.return();
       stream = undefined;
-      return { listeners: pool.totalCount - pool.idleCount, errors };
+      return { listeners: broker.listeners(), errors };
     },
     async close(drop = false) {
       await stream?.return();
-      await pool.end();
+      await broker.close();
       if (connection) {
         if (drop) await connection.dropDatabase();
         await connection.close();
-      } else {
-        if (drop) await db.query(`DROP SCHEMA IF EXISTS "${dbName}" CASCADE`);
-        await db.end();
-      }
+      } else await sql.close(drop);
     },
   };
 };
 
-// IPC drives the second GraphQL API. Notifications only travel over PostgreSQL.
-if (isEntryPoint(import.meta.url)) {
-  const node = createNode(process.argv[2], process.argv[3]);
+// Initialize lazily so the writer finishes setting up storage before the reader connects.
+export const serveNode = (setup) => {
+  const [, , dbName, engine] = process.argv;
+  let node;
   process.on('message', async ([method, ...args]) => {
     try {
-      const result = await (await node)[method](...args);
+      if (!node && method !== 'close') {
+        const { broker, sql } = await setup(dbName, engine);
+        node = await createNode(dbName, broker, sql);
+      }
+      const result = await node?.[method](...args);
       process.send({ result });
       if (method === 'close') process.disconnect();
     } catch (error) {
       process.send({ error: error.stack });
     }
   });
-}
+};

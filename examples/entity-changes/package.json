@@ -1,0 +1,11 @@
+{
+  "name": "simfinity-entity-changes-example",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@nats-io/transport-node": "3.5.0"
+  }
+}

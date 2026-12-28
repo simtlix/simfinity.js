@@ -6,7 +6,7 @@ import {
   configureMutationLimits, getMaxNestedOperations, getMaxTransactionOperations, nestedOperationsExceededError,
   transactionOperationsExceededError,
 } from './mutation-limits.js';
-import { createEntityChanges } from './entity-changes.js';
+import { changeProbe, createEntityChanges } from './entity-changes.js';
 import { registerChangeField } from './auth/entity-changes.js';
 import { createAfterCommit } from './after-commit.js';
 import {
@@ -3614,6 +3614,11 @@ const buildRootQuery = (name, includedTypes, aggregationResultType = QLTypeAggre
           extensions: { simfinityQuery: { typeName: type.gqltype.name, operation: 'find', countSink: true } },
           async resolve(parent, args, context, info) {
             const params = await prepareRead(type, args, context, 'find');
+            const probe = changeProbe(info);
+            if (probe) {
+              return probe(type.gqltype, params.args, requiredId => adapter.find(type.model, type.gqltype,
+                params.args, null, { requiredId, context }));
+            }
             return readList(type, params, parent, info, context);
           },
         };

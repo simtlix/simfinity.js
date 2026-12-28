@@ -48,8 +48,8 @@ const fixture = ({ name, id, configure = true, plugin = true, options, adapter }
   };
   const api = createRuntime({
     createModel: () => ({}), enqueueAfterCommit: () => false,
-    find: (_model, _type, args) => rows.filter(row => row.team === args.team.value
-      && (!args.id || row._id === args.id.value)).slice(0, args.pagination.size),
+    find: (_model, _type, args, _session, { requiredId } = {}) => rows.filter(row => row.team === args.team.value
+      && (!requiredId || row._id === requiredId) && (!args.id || row._id === args.id.value)).slice(0, args.pagination.size),
     ...adapter,
   });
   const type = book(name, id);
@@ -60,7 +60,7 @@ const fixture = ({ name, id, configure = true, plugin = true, options, adapter }
     if (plugin) auth.createAuthPlugin({
       Subscription: { entityChanged: (_parent, _args, ctx) => ctx.allowed },
       RootQueryType: { books: (_parent, _args, ctx) => ctx.list },
-      [type.name]: { id: (_parent, _args, ctx) => ctx.readId, title: auth.deny() },
+      [type.name]: { id: auth.requireAuth('readId'), title: auth.deny() },
     }).onSchemaChange({ schema });
     return schema;
   };
@@ -158,7 +158,7 @@ describe('generated entity changes', () => {
     expect(f.listeners.size).toBe(0);
   });
 
-  it('filters by current find scope and route, invalidates former members once and exposes only the kind', async () => {
+  it('filters by current scope and route without signaling a missing or formerly visible row', async () => {
     const f = fixture();
     f.rows.push({ _id: 'a', team: 'alpha' }, { _id: 'b', team: 'beta' });
     const stream = await open(f.build());
@@ -172,12 +172,12 @@ describe('generated entity changes', () => {
     expect(await pending).toEqual(change('CREATED'));
     f.rows[0].team = 'beta';
     f.emit('UPDATED', 'a');
-    expect(await stream.next()).toEqual(change('UPDATED'));
-    f.emit('UPDATED', 'a');
     f.emit('DELETED', 'a');
     f.rows.pop();
     f.emit('DELETED', 'c');
-    expect(await stream.next()).toEqual(change('DELETED'));
+    f.rows.push({ _id: 'd', team: 'alpha' });
+    f.emit('CREATED', 'd');
+    expect(await stream.next()).toEqual(change('CREATED'));
     const cancelled = stream.next();
     await stream.return();
     expect(await cancelled).toMatchObject({ done: true });
@@ -221,37 +221,93 @@ describe('generated entity changes', () => {
 });
 
 describe('entity change delivery boundaries', () => {
-  it('refreshes the whole membership after invalidation, including rows that left the scope together', async () => {
+  it('allows a deletion without a prior list read only on its exact current equality partition', async () => {
     const f = fixture();
-    f.rows.push({ _id: 'one', team: 'alpha' }, { _id: 'two', team: 'alpha' }, { _id: 'three', team: 'alpha' });
+    f.current.partition = { team: 'alpha' };
     const stream = await open(f.build());
-    f.rows.length = 1;
-    f.emit('UPDATED', 'one');
-    expect(await stream.next()).toEqual(change('UPDATED'));
-    f.emit('DELETED', 'two');
-    f.emit('DELETED', 'three');
+    expect(stream.errors).toBeUndefined();
+    f.emit('DELETED', 'other', { team: 'beta' });
+    f.emit('DELETED', 'gone', { team: 'alpha' });
+    expect(await stream.next()).toEqual(change('DELETED'));
+    f.current.context.team = 'beta';
+    f.emit('DELETED', 'hidden', { team: 'alpha' });
+    const pending = stream.next();
+    await new Promise(resolve => { setImmediate(resolve); });
+    await stream.return();
+    expect(await pending).toMatchObject({ done: true });
+  });
+
+  it.each(['*', 'id'])('suppresses deletion when any plugin may depend on the row for %s', async field => {
+    const f = fixture();
+    f.current.partition = { team: 'alpha' };
+    const schema = f.build();
+    // This rule authorizes the sort path, but the deleted row might have been private.
+    auth.createAuthPlugin({ Book: { [field]: parent => !parent?.private } },
+      { defaultPolicy: 'ALLOW' }).onSchemaChange({ schema });
+    const stream = await open(schema);
+    expect(stream.errors).toBeUndefined();
+    f.emit('DELETED', 'private', { team: 'alpha' });
     f.rows.push({ _id: 'four', team: 'alpha' });
-    f.emit('CREATED', 'four');
+    f.emit('CREATED', 'four', { team: 'alpha' });
     expect(await stream.next()).toEqual(change('CREATED'));
     await stream.return();
   });
 
-  it('requires a resync when an independent check discovers a loss without a matching candidate', async () => {
+  it.each([{}, { team: '' }, { team: 4 }, { team: 'alpha', [Symbol('hidden')]: 'beta' }])(
+    'rejects invalid partition objects before opening a listener', async partition => {
+      const f = fixture();
+      f.current.partition = partition;
+      expect((await open(f.build())).errors?.[0].extensions.code).toBe('FORBIDDEN');
+      expect(f.listeners.size).toBe(0);
+    });
+
+  it.each([{ title: { value: 'private' } }, { team: { operator: 'NE', value: 'alpha' } },
+    { team: { value: 'alpha', operator: 'EQ', terms: [] } }])('suppresses deletions under additional or unsupported predicates %j', async extra => {
+    const f = fixture();
+    f.current.partition = { team: 'alpha' };
+    f.type.extensions.scope.find = ({ args }) => Object.assign(args, { team: { value: 'alpha' } }, extra);
+    const stream = await open(f.build());
+    expect(stream.errors).toBeUndefined();
+    const pending = stream.next();
+    f.emit('DELETED', 'gone', { team: 'alpha' });
+    await new Promise(resolve => { setImmediate(resolve); });
+    await stream.return();
+    expect(await pending).toMatchObject({ done: true });
+  });
+
+  it('ignores malformed transport messages without closing a listener or leaking their contents', async () => {
+    const f = fixture();
+    f.current.partition = { team: 'alpha' };
+    const stream = await open(f.build());
+    const [listener] = f.listeners;
+    const pending = stream.next();
+    listener.receive({ kind: 'DELETED', id: 'private', payload: 'sensitive' });
+    listener.receive({ kind: 'DELETED' });
+    listener.receive({ kind: 'UNKNOWN', id: 'private' });
+    listener.receive(null);
+    f.rows.push({ _id: 'visible', team: 'alpha' });
+    f.emit('UPDATED', 'visible', f.current.partition);
+    expect(await pending).toEqual(change('UPDATED'));
+    expect(f.errors.map(({ phase }) => phase)).toEqual(Array(4).fill('delivery'));
+    await stream.return();
+  });
+
+  it('never renews membership by scanning a list, even after visibility loss or a missed signal', async () => {
     vi.useFakeTimers();
     try {
-      const f = fixture();
-      f.rows.push({ _id: 'a', team: 'alpha' });
+      const find = vi.fn(() => []);
+      const f = fixture({ adapter: { find } });
       const stream = await open(f.build());
       const received = vi.fn();
       const pending = stream.next().then(received);
-      await vi.advanceTimersByTimeAsync(1000);
-      f.rows[0].team = 'private';
-      await vi.advanceTimersByTimeAsync(29000);
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(find).not.toHaveBeenCalled();
       f.emit('UPDATED', 'a');
-      await vi.advanceTimersByTimeAsync(1);
-      expect(received).toHaveBeenCalledWith(expect.objectContaining({ done: true }));
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(find).toHaveBeenCalledTimes(1);
+      expect(received).not.toHaveBeenCalled();
+      await stream.return();
       await pending;
-      expect(f.listeners.size).toBe(0);
     } finally { vi.useRealTimers(); }
   });
 
@@ -284,6 +340,29 @@ describe('entity change delivery boundaries', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('rechecks permission on schedule even if the candidate lookup is stalled', async () => {
+    vi.useFakeTimers();
+    const lookup = Promise.withResolvers();
+    try {
+      const find = vi.fn(() => lookup.promise);
+      const f = fixture({ adapter: { find } });
+      const stream = await open(f.build());
+      const received = vi.fn();
+      const pending = stream.next().then(received);
+      f.emit('UPDATED', 'a');
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(find).toHaveBeenCalledTimes(1);
+      f.current.context.allowed = false;
+      await vi.advanceTimersByTimeAsync(25000);
+      expect(received).toHaveBeenCalledWith(expect.objectContaining({ done: true }));
+      expect(f.listeners.size).toBe(0);
+      await pending;
+    } finally {
+      lookup.resolve([]);
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['cancel', 'stale', 'scope'])('handles a pending visibility check during %s', async (mode) => {
     const entered = Promise.withResolvers();
     const result = Promise.withResolvers();
@@ -307,6 +386,10 @@ describe('entity change delivery boundaries', () => {
       if (mode === 'scope') f.current.scopeKey = 'other';
       else f.current.revision = 'replacement';
       result.resolve([{ _id: 'a' }]);
+      // A stale candidate is suppressed silently. Revocation cannot close the stream on broker timing.
+      const state = await Promise.race([pending, new Promise(resolve => { setImmediate(() => resolve('waiting')); })]);
+      expect(state).toBe('waiting');
+      await stream.return();
     }
     expect(await pending).toMatchObject({ done: true });
     expect(f.listeners.size).toBe(0);
@@ -324,13 +407,62 @@ describe('entity change delivery boundaries', () => {
     await stream.return();
   });
 
-  it('rejects an incomplete baseline, mixed plugin denials and invalid sessions before subscribe', async () => {
+  it('keeps the complete native scope, including non-enumerable boolean groups', async () => {
+    const find = vi.fn((_model, _type, args, _session, { requiredId } = {}) => {
+      if (args.AND && requiredId === 'private') return [];
+      return [{ _id: requiredId }];
+    });
+    const f = fixture({ adapter: { find } });
+    f.current.partition = { team: 'alpha' };
+    f.type.extensions.scope.find = ({ args }) => {
+      args.team = { value: 'alpha' };
+      Object.defineProperty(args, 'AND', { value: [{ conditions: [{ field: 'title', value: 'public' }] }] });
+    };
+    const stream = await open(f.build());
+    expect(stream.errors).toBeUndefined();
+    f.emit('UPDATED', 'private', f.current.partition);
+    f.emit('DELETED', 'private', f.current.partition);
+    f.emit('CREATED', 'visible', f.current.partition);
+    expect(await stream.next()).toEqual(change('CREATED'));
+    expect(find).toHaveBeenCalledTimes(2);
+    await stream.return();
+  });
+
+  it('rejects a scope that rewrites the list window instead of overriding its constraints', async () => {
+    const f = fixture();
+    f.type.extensions.scope.find = ({ args }) => { args.pagination.page = 2; };
+    expect((await open(f.build())).errors?.[0].extensions.code).toBe('FORBIDDEN');
+    expect(f.listeners.size).toBe(0);
+  });
+
+  it('pins each native read to one candidate independently of list size and never trusts another result ID', async () => {
+    const find = vi.fn((_model, _type, _args, _session, { requiredId } = {}) => [{ _id: requiredId === 'hidden' ? 'other' : requiredId }]);
+    const f = fixture({ adapter: { find } });
+    const stream = await open(f.build());
+    expect(stream.errors).toBeUndefined();
+    expect(find).not.toHaveBeenCalled();
+    f.emit('UPDATED', 'hidden');
+    f.emit('CREATED', 'ok');
+    expect(await stream.next()).toEqual(change('CREATED'));
+    expect(find.mock.calls.map(call => [call[2].pagination, call[4].requiredId])).toEqual([
+      [{ page: 1, size: 1 }, 'hidden'], [{ page: 1, size: 1 }, 'ok'],
+    ]);
+    await stream.return();
+  });
+
+  it('accepts thousands of visible rows without holding the IDs', async () => {
+    const f = fixture();
+    f.rows.push(...Array.from({ length: 5000 }, (_, index) => ({ _id: String(index), team: 'alpha' })));
+    const stream = await open(f.build());
+    expect(stream.errors).toBeUndefined();
+    f.emit('UPDATED', '4999');
+    expect(await stream.next()).toEqual(change('UPDATED'));
+    await stream.return();
+  });
+
+  it('rejects mixed plugin denials and invalid sessions before subscribe', async () => {
     const f = fixture();
     const schema = f.build();
-    f.rows.push(...Array.from({ length: 1001 }, (_, index) => ({ _id: String(index), team: 'alpha' })));
-    expect((await open(schema)).errors?.[0].extensions.code).toBe('FORBIDDEN');
-    expect(f.errors[0].error.extensions.code).toBe('ENTITY_CHANGE_LIMIT');
-    f.rows.length = 0;
     expect((await subscribe({ ...request(schema), contextValue: {} })).errors?.[0].extensions.code).toBe('FORBIDDEN');
     auth.createAuthPlugin({ Subscription: { entityChanged: auth.deny() } }, { defaultPolicy: 'ALLOW' }).onSchemaChange({ schema });
     expect((await open(schema)).errors?.[0].extensions.code).toBe('FORBIDDEN');
