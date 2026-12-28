@@ -129,7 +129,12 @@ const checkList = async (schema, document, contextValue, candidate, typed) => {
   if (!typed) return candidate.kind;
   // The ordinary ID resolver must have observed the authorized row. Never
   // fall back to an object from before list middleware or another read.
-  if (!row) deny();
+  if (!row) {
+    throw new SimfinityError(
+      'The generated ID resolver did not capture the row. Forward all four resolver arguments, including info.',
+      'ENTITY_CHANGE_ID_RESOLVER', 500,
+    );
+  }
   return { event: candidate.kind, entity: row };
 };
 
@@ -284,7 +289,7 @@ const subscription = (config, lists, name, typedNames) => {
         name: payloadName,
         fields: {
           event: { type: new GraphQLNonNull(kind) },
-          entity: { type: new GraphQLNonNull(type) },
+          entity: { type },
         },
       });
       fields[field] = changeField(config, lists, payload, type.name);

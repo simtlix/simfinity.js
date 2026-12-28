@@ -3,9 +3,18 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.15.0"
+  },
+  "scripts": {
+    "test": "node --test test/retirable.test.js"
+  },
+  "peerDependencies": {
+    "graphql": "^16.0.0"
   },
   "devDependencies": {
-    "@nats-io/transport-node": "3.5.0"
+    "@nats-io/transport-node": "3.5.0",
+    "graphql-ws": "6.5.0",
+    "graphql-yoga": "6.2.1",
+    "ws": "8.23.4"
   }
 }

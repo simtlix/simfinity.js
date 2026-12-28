@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { GraphQLID, GraphQLObjectType, GraphQLString, graphql, parse, subscribe } from 'graphql';
+import { GraphQLID, GraphQLList, GraphQLObjectType, GraphQLString, graphql, parse, subscribe, validate } from 'graphql';
 import mongoose from 'mongoose';
 import pg from 'pg';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -61,12 +61,17 @@ const configureChanges = (api, namespace) => {
     namespace, revision: 'v1',
     transport: {
       subscribe(route, receive) {
-        listeners.set(route, receive);
-        return () => { listeners.delete(route); };
+        const readers = listeners.get(route) ?? new Set();
+        readers.add(receive);
+        listeners.set(route, readers);
+        return () => {
+          readers.delete(receive);
+          if (!readers.size) listeners.delete(route);
+        };
       },
       publish(route, event) {
         published.push({ route, event });
-        listeners.get(route)?.(event);
+        for (const receive of listeners.get(route) ?? []) receive(event);
       },
     },
     onError: (error) => { errors.push(error); },
@@ -96,16 +101,19 @@ for (const engine of ['mongodb', 'postgres']) {
     let namespace;
     let connection;
     let pool;
-    let api;
     let stream;
+    const createApi = options => {
+      if (!isMongo) return createPostgres({ pool, schema: namespace });
+      const api = createRuntime(createMongoAdapter(), options);
+      api.preventCreatingCollection(true);
+      return api;
+    };
     beforeEach(async () => {
       namespace = 'changes_' + randomUUID().replaceAll('-', '');
       stream = undefined;
       connection = isMongo ? await mongoose.createConnection(mongo,
         { dbName: namespace, autoCreate: false, autoIndex: false, monitorCommands: true }).asPromise() : null;
       pool = isMongo ? null : new pg.Pool({ connectionString: postgres });
-      api = isMongo ? createRuntime(createMongoAdapter()) : createPostgres({ pool, schema: namespace });
-      if (isMongo) api.preventCreatingCollection(true);
     });
     afterEach(async () => {
       await stream?.return?.();
@@ -118,6 +126,7 @@ for (const engine of ['mongodb', 'postgres']) {
     });
 
     it('checks only the event candidate in a large scoped list', async () => {
+      const api = createApi();
       const rows = 5000;
       const reads = [];
       const model = isMongo ? connection.model('ScaleItem', new mongoose.Schema({ area: String, title: String })) : null;
@@ -210,6 +219,7 @@ for (const engine of ['mongodb', 'postgres']) {
     }, 30000);
 
     it('applies the same relation scope as the list, including after a related row changes', async () => {
+      const api = createApi();
       const { listeners, published, errors } = configureChanges(api, namespace);
       const Team = new GraphQLObjectType({
         name: 'Team', fields: { id: { type: GraphQLID }, area: { type: GraphQLString } },
@@ -321,6 +331,110 @@ for (const engine of ['mongodb', 'postgres']) {
       await stream.return();
       expect(await pending).toMatchObject({ done: true });
       expect(listeners.size).toBe(0);
+    }, 30000);
+
+    it('matches the generated list for two typed readers when a versioned task changes scope', async () => {
+      const api = createApi({ schemaVariants: {} });
+      const { listeners, errors } = configureChanges(api, namespace);
+      const scope = { find: ({ args, context }) => { args.area = { value: context.user.area }; } };
+      const Detail = new GraphQLObjectType({ name: 'Detail', fields: { note: { type: GraphQLString } } });
+      const Comment = new GraphQLObjectType({
+        name: 'Comment', extensions: { scope },
+        fields: () => ({
+          id: { type: GraphQLID }, area: { type: GraphQLString }, text: { type: GraphQLString },
+          task: { type: Task, extensions: { relation: { connectionField: 'task' } } },
+        }),
+      });
+      const Task = new GraphQLObjectType({
+        name: 'Task', extensions: { scope, concurrency: { mode: 'optimistic' } },
+        fields: {
+          id: { type: GraphQLID }, area: { type: GraphQLString }, title: { type: GraphQLString },
+          detail: { type: Detail, extensions: { relation: { embedded: true } } },
+          comments: { type: new GraphQLList(Comment), extensions: { relation: { connectionField: 'task' } } },
+          label: {
+            type: GraphQLString, args: { prefix: { type: GraphQLString } }, extensions: { virtual: true },
+            resolve: (row, { prefix }, { user }) => `${prefix} ${user.area}: ${row.title}`,
+          },
+        },
+      });
+      const comment = connection?.model('Comment', new mongoose.Schema({
+        text: String, area: String, task: mongoose.Schema.Types.ObjectId,
+      }));
+      const task = connection?.model('Task', new mongoose.Schema({
+        title: String, area: String, version: Number, detail: { note: String },
+      }));
+      api.addNoEndpointType(Detail);
+      api.connect(comment ?? null, Comment, 'comment', 'comments');
+      api.connect(task ?? null, Task, 'task', 'tasks');
+      const schema = api.createSchema(null, null, null, { entityChanges: 'typed' });
+      // The MongoDB runtime can serve a second original schema on these same models.
+      const other = isMongo ? api.sealSchemaFamily(schema).createVariant({
+        revision: 'extra', fields: [{ owner: 'Task', name: 'upper', type: GraphQLString, resolve: row => row.title.toUpperCase() }],
+      }).schema : schema;
+      const read = auth.requireRole('reader');
+      const plugin = auth.createAuthPlugin({
+        Subscription: { taskChanged: read }, TaskChange: { '*': read },
+        RootQueryType: { tasks: read }, Mutation: { '*': auth.requireRole('writer') },
+        Task: { id: auth.requireAuth(), version: read, label: read, detail: read, comments: read, upper: read },
+        Comment: { text: read }, Detail: { note: read },
+      });
+      for (const active of new Set([schema, other])) plugin.onSchemaChange({ schema: active });
+      if (isMongo) await Promise.all([comment.createCollection(), task.createCollection()]);
+      else await api.initializeDatabase();
+
+      const run = async (source, active = schema, contextValue = { user: { role: 'writer' } }) => {
+        const result = await graphql({ schema: active, source, contextValue });
+        expect(result.errors).toBeUndefined();
+        return result.data;
+      };
+      const streams = [];
+      const watch = async (active, area) => {
+        const contextValue = { user: { role: 'reader', area } };
+        const fields = `id version label(prefix:"Area") detail { note }
+          comments(sort:{terms:[{field:"text",order:ASC}]}) { text } ${active === schema ? '' : 'upper'}`;
+        const document = parse(`subscription { taskChanged { event entity { ${fields} } } }`);
+        expect(validate(active, document)).toEqual([]);
+        if (active !== schema) expect(validate(schema, document)).toHaveLength(1);
+        const reader = await subscribe({ schema: active, document, contextValue });
+        expect(reader.errors).toBeUndefined();
+        streams.push(reader);
+        return async (event, id) => {
+          const { tasks } = await run(`{ tasks(id:{value:"${id}"}) { ${fields} } }`, active, contextValue);
+          expect(tasks).toHaveLength(1);
+          const [entity] = tasks;
+          expect(await next(reader)).toEqual({ done: false, value: { data: { taskChanged: { event, entity } } } });
+          return entity;
+        };
+      };
+      try {
+        const a = await watch(schema, 'A');
+        const b = await watch(other, 'B');
+        const { first, second } = await run(`mutation {
+          first:addtask(input:{area:"A", title:"draft", detail:{note:"embedded"}, comments:{added:[
+            {area:"A",text:"z"}, {area:"B",text:"private"}, {area:"A",text:"a"}
+          ]}}){id}
+          second:addtask(input:{area:"B", title:"other"}){id}
+        }`);
+        expect(await a('CREATED', first.id)).toEqual({
+          id: first.id, version: 1, label: 'Area A: draft', detail: { note: 'embedded' }, comments: [{ text: 'a' }, { text: 'z' }],
+        });
+        await b('CREATED', second.id);
+
+        // Only B may see the update. A's next visible create detects any leaked signal.
+        const { last } = await run(`mutation {
+          updatetask(input:{id:"${first.id}", version:1, area:"B", title:"moved"}){id}
+          last:addtask(input:{area:"A", title:"next"}){id}
+        }`);
+        expect(await b('UPDATED', first.id)).toEqual({
+          id: first.id, version: 2, label: 'Area B: moved', detail: { note: 'embedded' }, comments: [{ text: 'private' }],
+          ...(isMongo && { upper: 'MOVED' }),
+        });
+        await a('CREATED', last.id);
+      } finally {
+        await Promise.all(streams.map(reader => reader.return()));
+      }
+      expect(listeners.size).toBe(0);
+      expect(errors).toEqual([]);
     }, 30000);
   });
 }

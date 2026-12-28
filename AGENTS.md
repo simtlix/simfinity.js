@@ -120,7 +120,7 @@ or changes their version. See the contributor guide for the one-time trust setup
 
 ### Entity change subscriptions
 
-Keep `configureEntityChanges` opt-in and runtime-local. Publication shares the controller commit boundary, with transitions mapped to `UPDATED`. Only an original schema built with `entityChanges: true` exposes the enum subscription. Preserve pre-listener and delivery-time authorization through the native auth plugin and generated list, including the exact active schema and current grants. Keep broker implementations outside the packages. See [the contract](docs/guide/entity-changes.md) and the [external transport test](tests/integration/entity-changes-fanout.test.js).
+Keep `configureEntityChanges` opt-in and runtime-local. Publication shares the controller commit boundary, with transitions mapped to `UPDATED`. On an original schema, both `entityChanges: true` and `entityChanges: 'typed'` expose the enum subscription `entityChanged`. Only `'typed'` adds a field per eligible entity with a non-null event and a nullable selection on the schema's existing entity type. Preserve pre-listener and delivery-time authorization through the native auth plugin and generated list, including the exact active schema and current grants. Keep broker implementations outside the packages. See [the contract](docs/guide/entity-changes.md) and the [external transport test](tests/integration/entity-changes-fanout.test.js).
 
 ### Schema-owned client metadata
 

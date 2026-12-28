@@ -27,16 +27,25 @@ The broker carries only the kind and ID. The two event kinds are
 publish nothing, even for administrators. The removed row can no longer be
 checked through the subscriber's query.
 
-The host owns authentication and the lifetime of each subscription. Cancel
-affected streams with `await stream.return()` when the identity, role, scope
-or schema changes. Open a new subscription with the current authenticated
-context and schema. Retire old streams on every node during a revision change.
+## Revocation and refresh
+
+Wrap the final result iterator with [retirable.js](./retirable.js) and pass
+that same wrapper to the host. On identity, permission or schema changes,
+retire every affected wrapper on every node. Calling `return()` on the
+source alone can leave a pending relation result on its way to the client.
+See the [host hooks and limits](../../docs/guide/entity-changes.md#revocation-and-schema-changes)
+and [graphql-ws and Yoga SSE tests](./test/retirable.test.js). Reauthenticate
+before opening a replacement operation.
 
 Delivery is best effort. Publication starts after commit. A broken listener
 ends the affected streams. The adapters discard malformed JSON without
-interrupting subscribers. Refetch the authorized view through generated queries
-after subscribing or reconnecting. Also refetch independently to catch missed
-events, deletions and rows that have left the authorized view.
+interrupting subscribers. Even a burst of visible updates can overflow the
+subscriber's buffer without notifying the client. Use [reconcile.js](./reconcile.js)
+to [replace the view from a scoped query](../../docs/guide/entity-changes.md#keep-the-view-current).
+Patches are optional. The example groups hints with a one-second maximum
+wait, repeats a query when more hints arrive during a read and refreshes on
+focus and a timer even without a hint. Call `refresh()` on reconnect.
+Call `stop()` and clear the view when access changes.
 
 ## Core NATS
 
@@ -107,11 +116,15 @@ repository root after installing the workspace dependencies with Node 24.
 For the MongoDB and NATS case, set `SIMFINITY_MONGODB_URI` to a replica-set
 database and `SIMFINITY_NATS_URL` to a Core NATS server such as
 `nats://127.0.0.1:4222`. This path needs no PostgreSQL service. The private
-example installs its own NATS client (Node 22+) using a separate lockfile.
+example installs its own NATS client and test hosts (Node 22.15+) using a
+separate lockfile. Its local npm settings omit automatic peers so the hosts
+share the workspace's GraphQL 16 instance. The host tests use loopback
+connections and need no broker or database.
 
 ```sh
 npm ci --prefix examples/entity-changes
 npm audit --prefix examples/entity-changes
+npm test --prefix examples/entity-changes
 npm test -- tests/integration/entity-changes-fanout.test.js -t NATS
 ```
 

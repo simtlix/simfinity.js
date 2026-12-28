@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  GraphQLID, GraphQLObjectType, GraphQLSchema, GraphQLString, execute, introspectionFromSchema,
+  GraphQLID, GraphQLNonNull, GraphQLObjectType, GraphQLSchema, GraphQLString, execute, introspectionFromSchema,
   parse, printSchema, subscribe, validate,
 } from 'graphql';
 import { auth, createRuntime } from '@simtlix/simfinity-core';
@@ -88,7 +88,7 @@ describe('typed entity changes', () => {
   it('selects only requested fields with aliases, variables, fragments and directives', async () => {
     const { schema, rows, emit, open } = setup();
     expect(printSchema(schema)).toContain('bookChanged: BookChange!');
-    expect(schema.getType('BookChange').getFields().entity.type.ofType).toBe(schema.getType('Book'));
+    expect(schema.getType('BookChange').getFields().entity.type).toBe(schema.getType('Book'));
     expect((await open(schema, 'Book', context)).errors[0].extensions.code).toBe('FORBIDDEN');
     const selection = parse(`subscription Changes($withId: Boolean!) {
       notice: bookChanged { event entity { ...Fields } }
@@ -120,6 +120,40 @@ describe('typed entity changes', () => {
     await stream.return();
   });
 
+  it('keeps the event but no ID when a denied non-null selection bubbles to entity', async () => {
+    const f = fixture({ plugin: false });
+    f.type.getFields().title.type = new GraphQLNonNull(GraphQLString);
+    const schema = typed(f.api);
+    auth.createAuthPlugin(permissions).onSchemaChange({ schema });
+    const stream = await watch(schema, { ...context, readTitle: false });
+    f.rows.push({ _id: 'hidden', team: 'beta' }, { _id: 'visible', team: 'alpha', title: 'private' });
+    f.emit('CREATED', 'hidden');
+    f.emit('UPDATED', 'visible');
+    const { value } = await stream.next();
+    expect(value.data).toEqual({ bookChanged: { event: 'UPDATED', entity: null } });
+    expect(value.errors).toMatchObject([{ path: ['bookChanged', 'entity', 'title'], extensions: { code: 'FORBIDDEN' } }]);
+    expect(JSON.stringify(value)).not.toMatch(/hidden|visible|private/);
+    await stream.return();
+  });
+
+  it('checks the typed field name separately from the generic entityType argument, even with aliases', async () => {
+    const f = fixture({ plugin: false });
+    const schema = typed(f.api);
+    const rule = vi.fn((_parent, args, _context, info) =>
+      info.fieldName !== 'bookChanged' && args.entityType !== 'Book');
+    auth.createAuthPlugin({ Subscription: { '*': rule } }, { defaultPolicy: 'ALLOW' }).onSchemaChange({ schema });
+    const signal = await f.open(schema, 'Book', context);
+    const selection = await subscribe({
+      schema, document: parse('subscription { alias: bookChanged { event } }'), contextValue: context,
+    });
+    expect(signal.errors[0].extensions.code).toBe('FORBIDDEN');
+    expect(selection.errors[0].extensions.code).toBe('FORBIDDEN');
+    expect(rule.mock.calls.map(([, args, , info]) => [info.fieldName, args])).toEqual([
+      ['entityChanged', { entityType: 'Book' }], ['bookChanged', {}],
+    ]);
+    expect(f.listeners.size).toBe(0);
+  });
+
   it('uses the actual list result after an in-place resolver transformation', async () => {
     const { schema, rows, emit } = setup();
     const list = schema.getQueryType().getFields().books;
@@ -146,6 +180,10 @@ describe('typed entity changes', () => {
     f.emit('UPDATED', 'b');
     expect(await signal.next()).toEqual(change('CREATED'));
     expect((await selection.next()).value.data.bookChanged.entity).toEqual({ id: 'b', title: 'verified' });
+    expect(f.errors).toMatchObject([{
+      phase: 'delivery',
+      error: { extensions: { code: 'ENTITY_CHANGE_ID_RESOLVER' }, message: expect.stringMatching(/forward.*info/i) },
+    }]);
     await Promise.all([signal.return(), selection.return()]);
   });
 
@@ -179,7 +217,7 @@ describe('typed entity changes', () => {
     const fields = schema.getSubscriptionType().getFields();
     expect(Object.keys(fields).sort()).toEqual(['bookChanged', 'draftChanged', 'entityChanged']);
     expect(fields.bookChanged.type.ofType.name).toBe('BookChange2');
-    expect(fields.draftChanged.type.ofType.getFields().entity.type.ofType).toBe(schema.getType('BookChange'));
+    expect(fields.draftChanged.type.ofType.getFields().entity.type).toBe(schema.getType('BookChange'));
     const partial = f.api.createSchema([f.type], null, null, { entityChanges: 'typed' });
     expect(Object.keys(partial.getSubscriptionType().getFields()).sort()).toEqual(['bookChanged', 'entityChanged']);
     const signalOnly = build(f.api);

@@ -28,7 +28,7 @@ A delivery can look like this.
 }
 ```
 
-Select just `entity { id }` if the client needs only the ID. GraphQL resolves each selection on the schema's existing entity type, including aliases, fragments, directives, virtual fields and relations. The root entity comes from the authorized list read at delivery time. Later writes may already be visible, and the result contains neither a historical snapshot nor a list of changed fields. When the selected data suffices, the client can patch its view directly. Requery if the change may affect membership, ordering, counts or pagination.
+Select just `entity { id }` if the client needs only the ID. GraphQL resolves each selection on the schema's existing entity type, including aliases, fragments, directives, virtual fields and relations. The root entity comes from the authorized list read at delivery time. Later writes may already be visible. A lagging replica can also return **older** values or stale visibility, with no corrective event when it catches up. Use primary reads for subscriptions, related scope checks and refresh queries when freshness or access depends on recent writes. For MongoDB, avoid `readPreference=secondary` on these paths. Delivery provides neither a historical snapshot nor a list of changed fields.
 
 ## Receive the event alone
 
@@ -42,10 +42,6 @@ subscription RefreshSeries {
 
 This field delivers only an enum value, for example `{"data":{"entityChanged":"UPDATED"}}`. Run the usual query when you need the current data.
 
-For both modes, refetch on initial connection and after **every** reconnect, including a clean completion. Clear sensitive cached data immediately if access is lost. There is no replay.
-
-Also refresh independently of broker traffic, for example on a client timer and when the tab regains focus. Choose the interval according to how long the UI can tolerate stale data. A row can be deleted or leave the scope without a signal, and a disconnect can miss writes. A refresh should replace the displayed results, including removing rows that disappeared. Never use a cached view to authorize an operation.
-
 The typed schema includes these definitions for the example.
 
 ```graphql
@@ -58,9 +54,37 @@ type Subscription {
 
 type SerieChange {
   event: EntityChangeKind!
-  entity: Serie!
+  entity: Serie
 }
 ```
+
+## Keep the view current
+
+**The reader's usual scoped query is authoritative.** Even a single bulk write of visible rows can overflow the [256 pending candidates](#commit-boundary-cost-and-limits). Only the server sees the overflow. Both subscription modes are best effort, without replay. Applying a typed result can make a card update sooner, but patches alone can leave other cards stale indefinitely.
+
+Use the [browser example](https://github.com/simtlix/simfinity.js/blob/master/examples/entity-changes/reconcile.js) once per authenticated view. Supply your normal query with current credentials, filters, ordering, pagination and counts. Reject errors or incomplete responses. Replace the view on success, including removing rows that disappeared. Never use cached data to authorize an operation.
+
+```javascript
+import { reconcile } from './reconcile.js';
+
+const view = reconcile({
+  query: loadCurrentPage,
+  replace: renderPage,
+  onError: handleReadFailure,
+});
+
+function onDelivery({ data, errors }) {
+  view.invalidate(); // Also refresh on errors or a null entity.
+  const row = data?.serieChanged?.entity;
+  if (!errors?.length && row?.id) patchExistingCard(row);
+}
+```
+
+Only patch when the selected fields suffice for the displayed card. For the event alone, call `view.invalidate()` without patching. The example starts a read immediately and groups hints into one requery after 250 ms of quiet. Continuous hints trigger a read within one second of the first hint. If a read is in flight, any number of hints schedule one follow-up when it finishes. Give each request a timeout and handle failures.
+
+Call `view.refresh()` when the subscription opens and after **every** reconnect, including after clean completion. The example also refreshes on focus and every 30 seconds. Choose an interval appropriate for your UI. A disconnect, delete or loss of visibility may leave no hint at all. Browser throttling and slow or failed queries can delay recovery.
+
+On access loss or a change of identity, stop handling deliveries, call `view.stop()` and clear sensitive data immediately. This also prevents late query results from repopulating the view. Reauthenticate before starting a new view.
 
 ## Configure the runtime
 
@@ -92,9 +116,11 @@ plugin.onSchemaChange({ schema });
 
 Call `configureEntityChanges` once per runtime, including on nodes that only write. Omit `entityChanges` or set it to `false` to leave subscriptions off on a schema. Core, SQL and the database packages export `EntityChangeOptions`, `EntityChangeTransport` and `EntityChangeKind`.
 
-The typed field uses the singular endpoint plus `Changed` for each eligible generated list. The singular name `entity` uses `entityChanged2` to preserve the generic field. Duplicate singular names in the included queries are rejected. The result type uses the GraphQL type name plus `Change`. If that name is already taken, a suffix starts at `2`. Use the actual generated names for permissions. In-place wrappers around the generated ID resolver must forward all four resolver arguments so the scoped read can verify the selected entity.
+The typed field uses the singular endpoint plus `Changed` for each eligible generated list. The singular name `entity` uses `entityChanged2` to preserve the generic field. Duplicate singular names in the included queries are rejected. The result type uses the GraphQL type name plus `Change`. If that name is already taken, a suffix starts at `2`. Use the actual generated names for permissions. In-place wrappers around the generated ID resolver must forward all four resolver arguments, including `info`. If the scoped read verifies the ID but cannot capture the authorized row, the server reports `ENTITY_CHANGE_ID_RESOLVER` to `onError` in phase `delivery` and suppresses that typed result.
 
-Review permissions before enabling typed mode. Each subscription field has its own rule. Denying the generic field alone leaves any other field subject to its own rules and the default policy. Under the default deny policy grant the result's `event` and `entity` fields as well. The entity's existing field permissions still apply. For example, a denied nullable `name` yields `null` and a GraphQL field error on an otherwise visible row. Non-null errors propagate as in queries.
+Review permissions before enabling typed mode. Grant each field separately as above. The generic field receives `args.entityType`. Typed fields take **no arguments**. A wildcard rule like `args.entityType !== 'Payroll'` can allow `payrollChanged` because the missing argument is `undefined`. Use explicit grants with default deny, or check the actual `info.fieldName` as well. Aliases do not change this name. Under default deny, grant the result's `event` and `entity` fields as well.
+
+The entity's existing permissions and field types still apply. A denied nullable `name` yields `name: null` and a field error on an otherwise visible row. The wrapper deliberately keeps `entity` nullable so a denied `name: String!` can propagate to `entity` while preserving the event. For example, an authorized update returns `{"data":{"serieChanged":{"event":"UPDATED","entity":null}}}` with an error at `["serieChanged","entity","name"]`. No ID survives that propagation. Skip the patch and refresh the scoped query with permitted fields. A missing or out-of-scope row produces no delivery at all.
 
 Enforce field restrictions on the entity itself. The internal list query selects only `id` to check membership. A custom list wrapper that inspects the list's selection to decide which values to redact cannot see fields selected by the subscriber. Keep typed mode disabled if access depends on such a wrapper until you move those checks to field rules or field resolvers.
 
@@ -135,13 +161,42 @@ A reader in area A gets a task update only if the task's team currently belongs 
 
 **The server owns the subscription lifetime.** The context passed to `subscribe` persists. Captured claims do not refresh automatically. Close affected iterators on every node when access expires, the user or permissions change, the active schema is replaced, or the client disconnects. Cancel even when `next()` is pending. Authenticate again before accepting a replacement subscription.
 
+Closing the source removes its listener, but GraphQL may still be resolving a relation. With graphql-ws, a pending result can arrive even after `await stream.return()`. Wrap the **final GraphQL result iterator** before giving it to the transport. Copy [retirable.js](https://github.com/simtlix/simfinity.js/blob/master/examples/entity-changes/retirable.js) into the host. It marks the operation closed synchronously, discards results and rejections still pending in `next()`, and closes the source once.
+
 ```javascript
-await stream.return();
+import { retirable } from './retirable.js';
+
+// For one authenticated operation. Keep a separate handle for every operation.
+const operation = retirable(stream);
+// Give operation to the transport. On revocation or disconnect:
+await operation.return();
 ```
+
+In graphql-ws, return that wrapper from `onOperation`. For Yoga SSE, install it through `onSubscribeResult`. The host's `hold` function must register the wrapper for the authenticated operation, return it and remove the handle on completion. The [loopback tests](https://github.com/simtlix/simfinity.js/blob/master/examples/entity-changes/test/retirable.test.js) exercise both hooks.
+
+```javascript
+// graphql-ws server option
+function onOperation(ctx, id, payload, args, result) {
+  if (result[Symbol.asyncIterator]) return hold(args.contextValue, retirable(result));
+}
+
+// Yoga plugin
+const retirement = {
+  onSubscribe({ args }) {
+    return {
+      onSubscribeResult({ result, setResult }) {
+        if (result[Symbol.asyncIterator]) setResult(hold(args.contextValue, retirable(result)));
+      },
+    };
+  },
+};
+```
+
+On revocation, retire every affected wrapper before waiting for cleanup, for example `await Promise.all(operations.map(op => op.return()))`. The wrapper cannot interrupt a resolver or undo a result already handed to the transport. Bound resolver time, since completion may wait for the read. If the host queues or transforms results after pulling them, check that the operation is still active immediately before sending. Discard any unsent data for a retired operation. Bytes already sent cannot be recalled.
 
 Keep the host's session invalidation and subscription registration coordinated so a grant revoked during setup cannot leave a stale listener. A native rule on the selected subscription field can check current session validity and compare `info.schema` with the active schema. Simfinity rechecks the rule after the asynchronous list lookup. Each pull and an independent 30-second timer while waiting recheck access. An independent denial ends the stream. A candidate outside the current scope produces no public error, result or disconnect.
 
-Discard in-flight results when retiring a session. Closing the source cannot cancel GraphQL field resolvers already running. Keep application loaders and caches fresh across deliveries. A generated reference uses the target's `get_by_id` scope and a collection uses its `find` scope. Selecting relations can issue their usual additional reads.
+Keep application loaders and caches fresh across deliveries. A generated reference uses the target's `get_by_id` scope and a collection uses its `find` scope. Selecting relations can issue their usual additional reads.
 
 Use the same `revision` across nodes serving the same deployment. Change it when schema or policy definitions change. Different revisions have separate routes. A route cannot retire old connections. Install the auth plugin on each newly issued [original schema or variant](./schema#original-schema-families) and retire the old streams.
 
@@ -185,6 +240,6 @@ Opening and renewing a subscription execute the list policies without fetching r
 
 - Each runtime allows 64 concurrent sends. When all are busy, up to 64 transactions can pause their existing after-commit callbacks until a slot opens. This happens after database cleanup. A large nested write can wait several times, increasing response latency. If no slot opens within one second, the runtime drops and reports excess signals until a send settles. Further callers beyond the waiting limit also drop excess signals. Set transport deadlines so stalled sends eventually settle.
 - Each subscription holds up to 256 distinct pending pairs of change kind and ID. Repeats coalesce until the lookup starts. Each lookup uses the reader's current permissions and scope. Cancellation clears the buffer.
-- Candidates share a route before authorization. Traffic outside a reader's scope, including another tenant's changes, can fill the buffer and cause a later visible change to be missed. A full buffer drops new candidates and reports the overflow privately. It never signals or disconnects a client because of hidden activity. Limit simultaneous subscriptions and keep the independent client refresh.
+- Candidates share a route before authorization. A bulk write of visible rows or traffic outside the reader's scope can fill the buffer and cause later visible changes to be missed. A full buffer drops new candidates and reports `ENTITY_CHANGE_LIMIT` privately. It never signals or disconnects a client because of hidden activity. Limit simultaneous subscriptions and keep the independent client refresh.
 - `onError(error, phase)` receives server-side failures during `publish`, `subscribe`, `delivery` or `cleanup`. By default only the phase is logged. Keep operational errors private. Publishing failures cannot change a committed response.
 - UI invalidations are best effort. Messages can be lost, duplicated or reordered. A crash between commit and publication can lose a change. There is no atomic database-to-broker delivery, exactly-once guarantee, retry worker, outbox or durable business effect. Use an independently designed durable integration when a business operation requires one.
