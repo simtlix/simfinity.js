@@ -36,6 +36,7 @@ Shared examples can import the selected instance from [your application’s runt
 | Run several generated mutations in one transaction | [the `transaction` option of createSchema](#the-transaction-option) | A `transaction` mutation field |
 | Set the maximum query page size and reference frames | [configureQueryLimits](#configurequerylimits) | Process-wide configuration |
 | Cap nested collection operations and transaction operations | [configureMutationLimits](#configuremutationlimits) | Process-wide configuration |
+| Notify connected clients after a commit | [configureEntityChanges](#configureentitychanges) | Per-runtime publisher and optional GraphQL subscription |
 | Report failures of committed controller callbacks | [configureAfterCommit](#configureaftercommit) | Per-runtime configuration |
 | Write a custom database adapter | [Custom database adapters](#custom-database-adapters) | Adapter contract for `createRuntime()` |
 | Index a PostgreSQL column for case-insensitive filters | [caseFoldExpression](#casefoldexpression) | SQL expression text |
@@ -84,6 +85,15 @@ Caps the nested collection operations of one generated mutation and the operatio
 The limit applies to generated add, update and state-action mutations. Simfinity counts the `added`, `updated` and `deleted` entries of non-embedded collection fields at every nesting level, including `null` entries. It counts after root middleware and before the transaction starts, and a mutation over the limit fails with `NESTED_OPERATIONS_EXCEEDED` (400) without writing anything. Root deletes, custom mutations and embedded lists are not counted, and neither is `saveObject()`, except inside a transaction mutation. See [limit nested collection operations](/guide/mutations#limit-nested-collection-operations).
 
 Since 3.16.0, the limit also applies to `updateObject()` and `transitionObject()`, which check their `input` as the update and action mutations do, with the limit configured when they are called. `maxTransactionOperations` is a positive safe integer and defaults to 100: the most operations one list of the `transaction` field may carry, checked before any adapter call, and a longer list fails with `TRANSACTION_OPERATIONS_EXCEEDED` (400). `null`, `0`, a negative number or a non-integer throw `INVALID_MUTATION_LIMITS` (400, `maxTransactionOperations must be a positive safe integer`). Each call replaces both values, so an omitted or `undefined` option takes its default again: `{ maxNestedOperations: 100 }` alone also restores `maxTransactionOperations` to 100. A transaction reads both limits once when it starts, counts the nested entries of the whole list against the nested limit, when it is not `null`, before it walks the inputs, and the nested limit is one joint budget for everything that runs on an attempt's session: the nested entries of its operations, of the middleware, state actions and hooks that add entries, and of the `saveObject()`, `updateObject()` and `transitionObject()` calls that hooks make with that session. Root records never count.
+
+## configureEntityChanges
+
+```javascript
+runtime.configureEntityChanges({ namespace, revision, transport, onError });
+const schema = runtime.createSchema(null, null, null, { entityChanges: true });
+```
+
+Available on the MongoDB and PostgreSQL facades and on `createRuntime()`, `createSQL()` and `createPostgres()` instances. Configure once to publish from confirmed lifecycle callbacks. Only `onError` is optional. Use the schema flag to expose `entityChanged(entityType: String!): EntityChangeKind!`. The root defaults to `Subscription`. When that name is taken, it uses `RootSubscriptionType` or the first free numbered alternative starting with `RootSubscriptionType2`. Configure its permissions under `schema.getSubscriptionType().name`. The enum name `EntityChangeKind` is reserved when enabled. The subscription uses its GraphQL context, generated list permissions and `scope.find`. The host closes affected streams on permission or schema changes. The only results are `CREATED` and `UPDATED`, including state transitions as updates. [Deletes produce no event](/guide/entity-changes#why-deletes-have-no-event). See [entity change subscriptions](/guide/entity-changes) for the two transport methods, context lifetime, authorization, failure handling and capacity limits.
 
 ## configureAfterCommit
 
@@ -145,7 +155,7 @@ const schema = simfinity.createSchema(
   includedQueryTypes,
   includedMutationTypes,
   includedCustomMutations,
-  { includedCustomQueries, transaction },
+  { includedCustomQueries, transaction, entityChanges },
 );
 ```
 
@@ -158,11 +168,11 @@ Before it creates any model, `createSchema()` validates the scope of every regis
 | `includedQueryTypes` | Array of the exact object-type instances passed to `connect()`. |
 | `includedMutationTypes` | Array of the exact object-type instances passed to `connect()`. |
 | `includedCustomMutations` | Array of registered custom mutation names. |
-| `options` | Optional plain object. `includedCustomQueries` is an array of registered custom query names. Since 3.16.0, `transaction` adds the [transaction field](#the-transaction-option). |
+| `options` | Optional plain object. `includedCustomQueries` is an array of registered custom query names. Since 3.16.0, `transaction` adds the [transaction field](#the-transaction-option). The boolean `entityChanges` enables [subscriptions](#configureentitychanges) on a configured runtime and defaults to false. |
 
 Omitting an allowlist or passing `null` includes all registered entries in that category, and so does omitting `includedCustomQueries` or setting it to `null`. An empty array excludes that category's fields. Names that are not registered are ignored. String type names do not work in the first two arrays.
 
-A fourth argument that is not a plain object, such as an array or `null`, an option other than `includedCustomQueries` or `transaction`, and an `includedCustomQueries` that is not an array of strings, `null` or `undefined` throw `INVALID_SCHEMA_OPTIONS` (500) before any other check, so no model is prepared. Since 3.16.0, an invalid `transaction` option raises the same code, in two stages described [below](#the-transaction-option).
+A fourth argument that is not a plain object, such as an array or `null`, an unknown key, an invalid `entityChanges` flag or enabling subscriptions without configuration, and an `includedCustomQueries` that is not an array of strings, `null` or `undefined` throw `INVALID_SCHEMA_OPTIONS` (500) before any other check, so no model is prepared. Since 3.16.0, an invalid `transaction` option raises the same code, in two stages described [below](#the-transaction-option).
 
 The allowlists select root fields only. Every type registered with `connect()`, and every type that a non-embedded relation of a registered type targets, resolves `id` to its stored identity wherever the schema reaches it, unless `id` has your own resolver: `_id`, falling back to `id`, which is `_id` on MongoDB. Types used only as embedded values return their declared `id` member. Embedded copies of an entity type return their declared `id` too, which is `null` for copies created through add inputs, except that on MongoDB copies in an embedded list report the automatic subdocument `_id`; see [supporting types without endpoints](/guide/schema#supporting-types-without-endpoints).
 

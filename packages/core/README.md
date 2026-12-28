@@ -51,6 +51,7 @@ With `createRuntime(adapter, { schemaVariants: {} })`, each variant preserves th
 | Middleware and custom writes | `use`, `registerMutation` | [Middleware](https://simtlix.github.io/simfinity.js/guide/middleware.html), [registerMutation](https://simtlix.github.io/simfinity.js/reference/api.html#registermutation) |
 | Custom reads | `registerCustomQuery`, `registerView` | [registerCustomQuery](https://simtlix.github.io/simfinity.js/reference/api.html#registercustomquery), [registerView](https://simtlix.github.io/simfinity.js/reference/api.html#registerview) |
 | Writes from your own code | `saveObject`, `updateObject`, `deleteObject`, `transitionObject` | [Server-side operations](https://simtlix.github.io/simfinity.js/guide/server-side-operations.html) |
+| Opt-in UI invalidation after commit | `configureEntityChanges` and `createSchema` with `entityChanges: true` | [Entity change subscriptions](https://simtlix.github.io/simfinity.js/guide/entity-changes.html) |
 | Limits and setup | `configureQueryLimits`, `configureMutationLimits`, `preventCreatingCollection` | [configureQueryLimits](https://simtlix.github.io/simfinity.js/reference/api.html#configurequerylimits) |
 
 ## Shared helpers

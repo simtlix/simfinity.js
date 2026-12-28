@@ -366,6 +366,35 @@ export interface AfterCommitOptions {
   /** Operational reporting only. Rejections are caught and never fail the committed write. */
   onError?: (error: unknown, details: AfterCommitErrorDetails) => void | Promise<void>;
 }
+
+/** Committed state-machine transitions are updates. */
+export type EntityChangeKind = 'CREATED' | 'UPDATED';
+type EntityChangeMessage = { kind: EntityChangeKind; id: string };
+type EntityChangeCleanup = () => void | Promise<void>;
+
+/** Broadcast to every listener on the exact route. The ID stays inside the trusted transport and runtime. */
+export interface EntityChangeTransport {
+  publish(route: string, event: EntityChangeMessage): void | Promise<void>;
+  /** Return cleanup when the listener is ready. Report a lost subscription through `fail`. */
+  subscribe(
+    route: string,
+    receive: (event: EntityChangeMessage) => void,
+    fail: (error: unknown) => void,
+  ): EntityChangeCleanup | Promise<EntityChangeCleanup>;
+}
+
+/**
+ * Subscription checks use the GraphQL context and generated list policies.
+ * Close the iterator when the principal, its permissions or the active schema changes.
+ */
+export interface EntityChangeOptions {
+  namespace: string;
+  /** The deployed schema and authorization policy revision. */
+  revision: string;
+  transport: EntityChangeTransport;
+  onError?(error: unknown, phase: 'publish' | 'subscribe' | 'delivery' | 'cleanup'): void | Promise<void>;
+}
+
 export interface CommittedControllerCallbacks {
   /** After the owning transaction commits; a detached result and the successful attempt's input. */
   onSaveCommitted?(record: any, args: any, context: any): void | Promise<void>;
@@ -474,6 +503,8 @@ export interface MutationLimitsOptions {
  * throws `INVALID_SCHEMA_OPTIONS` (500) before models are prepared.
  */
 export interface CreateSchemaOptions {
+  /** Expose the entity change subscription on this schema. Requires {@link Runtime.configureEntityChanges}. */
+  entityChanges?: boolean;
   /**
    * Custom queries to include, by name. `null` or omission includes every registered custom query,
    * `[]` includes none, and names that are not registered are ignored.
@@ -552,6 +583,8 @@ export interface ViewOptions {
 export interface Runtime<Model = any, Session = any> {
   /** Per runtime. No arguments resets to safe default logging; invalid options leave it unchanged. */
   configureAfterCommit(options?: AfterCommitOptions): void;
+  /** Configure best-effort publication and subscription access for this runtime. */
+  configureEntityChanges(options: EntityChangeOptions): void;
   /** The same process-wide setting as the root `configureQueryLimits`. */
   configureQueryLimits(options?: QueryLimitsOptions): void;
   /**
@@ -609,6 +642,7 @@ export interface Runtime<Model = any, Session = any> {
    * `options.includedCustomQueries` selects custom queries by name (see {@link CreateSchemaOptions});
    * an included custom query named like an included generated query throws `QUERY_NAME_CONFLICT`
    * (500). `options.transaction` adds the generated transaction field (see {@link CreateSchemaOptions}).
+   * `options.entityChanges` exposes the subscription on a configured runtime.
    * A schema without mutation fields has no `Mutation` root.
    */
   createSchema(includedQueryTypes?: GraphQLObjectType[] | null, includedMutationTypes?: GraphQLObjectType[] | null, includedCustomMutations?: string[] | null, options?: CreateSchemaOptions): GraphQLSchema;
@@ -866,6 +900,7 @@ export interface DatabaseAdapter<Model = any, Session = any> {
    * `session`, honor `options.requiredId` and accept `options.context`: the runtime reads through
    * `find` with the caller's session to check, before a hook runs, whether the caller can read a
    * record whose version is stale.
+   * Entity change subscriptions also require find to enforce requiredId alongside every list filter.
    */
   find(model: Model, type: GraphQLObjectType, args: any, session?: Session | null, options?: { requiredId?: any; context?: any }): any;
   count(model: Model, type: GraphQLObjectType, args: any, session?: Session | null): Promise<number> | number;

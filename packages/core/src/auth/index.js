@@ -47,6 +47,7 @@ import { UnauthenticatedError, ForbiddenError, createAuthError } from './errors.
 import { isPolicyExpression, createRuleFromExpression, evaluateExpression } from './expressions.js';
 import { collectQueryPathEntries, walkQueryPath } from '../query-plan.js';
 import { relationFieldOwners } from '../relation-owners.js';
+import { changeRules } from './entity-changes.js';
 import { isThenable } from './thenable.js';
 import {
   hasOperationEntry, isGeneratedMutationRoot, OPERATION_ENTRY_PROTOCOL, recordOperationEntry,
@@ -540,6 +541,7 @@ export const createAuthPlugin = (permissions, options = {}) => {
       if (type instanceof GraphQLObjectType && !isExemptMetadataType(permissions, type)) objectTypes.push([typeName, type]);
     }
 
+    let subscription;
     for (const [typeName, type] of objectTypes) {
       const fields = type.getFields();
 
@@ -561,6 +563,11 @@ export const createAuthPlugin = (permissions, options = {}) => {
 
         const rules = getFieldRules(permissions, typeName, fieldName);
         const query = field.extensions?.simfinityQuery;
+        const sourceRules = changeRules(schema, field);
+        if (sourceRules !== undefined) {
+          if (sourceRules) subscription = { sourceRules, check: createFieldCheck(`${typeName}.${fieldName}`, rules) };
+          continue;
+        }
         // An allowed field with no rule and no client query paths has nothing to check.
         if (rules === null && defaultPolicy === 'ALLOW' && !query && !debug) continue;
 
@@ -574,6 +581,7 @@ export const createAuthPlugin = (permissions, options = {}) => {
       }
     }
 
+    if (subscription) subscription.sourceRules.push(subscription.check);
     processedSchemas.add(schema);
     authorizedSchemas.add(schema);
   };
