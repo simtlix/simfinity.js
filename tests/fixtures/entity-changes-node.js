@@ -3,11 +3,11 @@ import { GraphQLID, GraphQLObjectType, GraphQLString, graphql, parse, subscribe 
 import mongoose from 'mongoose';
 import { auth, createMongoAdapter, createRuntime } from '@simtlix/simfinity-js';
 
-// Each process owns its schema, identity store, database and broker connections.
+// Each process owns its schema, authenticated context, database and broker connections.
 const createNode = async (dbName, broker, sql) => {
   const runtime = sql?.runtime ?? createRuntime(createMongoAdapter());
   const published = new EventEmitter();
-  let user = { id: 'viewer', role: 'reader', tenant: 'alpha', area: 'public', revision: 'v1' };
+  let user = { id: 'viewer', role: 'reader', tenant: 'alpha', area: 'public' };
   let stream;
   const errors = broker.errors;
   runtime.configureEntityChanges({
@@ -20,14 +20,10 @@ const createNode = async (dbName, broker, sql) => {
         published.emit('sent');
       },
     },
-    partition: ({ record }) => ({ tenant: record.tenant, area: record.area }),
-    refresh: async (context) => context.user.id === user.id ? {
-      schema, subject: user.id, scopeKey: JSON.stringify([user.area, user.role]), context: { user },
-      partition: { tenant: user.tenant, area: user.area }, revision: user.revision,
-    } : null,
     onError: (error) => errors.push(error.message),
   });
   const scope = ({ args, context }) => {
+    if (context.user.role === 'admin') return;
     args.tenant = { value: context.user.tenant };
     args.area = { value: context.user.area };
   };
@@ -37,24 +33,35 @@ const createNode = async (dbName, broker, sql) => {
       id: { type: GraphQLID }, title: { type: GraphQLString },
       tenant: { type: GraphQLString }, area: { type: GraphQLString },
     },
-    extensions: { scope: { find: scope, get_by_id: scope } },
+    extensions: { scope: { find: scope } },
   });
   const connection = sql ? null : mongoose.createConnection();
   const model = connection?.model('Item', new mongoose.Schema({ title: String, tenant: String, area: String })) ?? null;
   if (connection) runtime.preventCreatingCollection(true);
   runtime.connect(model, Item, 'item', 'items');
-  const schema = runtime.createSchema(undefined, undefined, undefined, { entityChanges: true });
-  auth.createAuthPlugin({
+  const read = auth.requireRole(['reader', 'admin']);
+  const policy = auth.createAuthPlugin({
     Subscription: { entityChanged: auth.requireAuth() },
     Mutation: { '*': auth.requireRole('writer') },
-    RootQueryType: { items: auth.requireRole('reader') },
-    Item: { id: auth.requireAuth(), title: auth.requireRole('reader') },
-  }).onSchemaChange({ schema });
+    RootQueryType: { items: read },
+    Item: { id: auth.requireAuth(), title: read },
+  });
+  const build = (mutations) => {
+    const result = runtime.createSchema(undefined, mutations, undefined, { entityChanges: true });
+    policy.onSchemaChange({ schema: result });
+    return result;
+  };
+  let schema = build();
   if (connection) {
     await connection.openUri(process.env.SIMFINITY_MONGODB_URI, { dbName, autoCreate: false, autoIndex: false });
     await model.createCollection();
   } else await runtime.initializeDatabase();
 
+  const cancel = async () => {
+    await stream?.return();
+    stream = undefined;
+    return { listeners: broker.listeners(), errors };
+  };
   return {
     async open() {
       const result = await subscribe({
@@ -68,7 +75,14 @@ const createNode = async (dbName, broker, sql) => {
     disconnect: () => broker.disconnect(),
     malformed: () => broker.malformed(),
     listeners: () => broker.listeners(),
-    change: (values) => { user = { ...user, ...values }; },
+    async change(values) {
+      await cancel();
+      user = { ...user, ...values };
+    },
+    async useReadOnlySchema() {
+      await cancel();
+      schema = build([]);
+    },
     read: (source) => graphql({ schema, source, contextValue: { user } }),
     async write(source) {
       // A mutation does not await its publication. Synchronize test steps on
@@ -80,13 +94,9 @@ const createNode = async (dbName, broker, sql) => {
       if (result.errors) throw result.errors[0];
       return result.data;
     },
-    async cancel() {
-      await stream?.return();
-      stream = undefined;
-      return { listeners: broker.listeners(), errors };
-    },
+    cancel,
     async close(drop = false) {
-      await stream?.return();
+      await cancel();
       await broker.close();
       if (connection) {
         if (drop) await connection.dropDatabase();

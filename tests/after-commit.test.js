@@ -258,8 +258,6 @@ describe('entity change publication on the controller commit boundary', () => {
   const changes = (publish) => ({
     namespace: 'example', revision: 'v1',
     transport: { publish, subscribe: () => () => {} },
-    partition: ({ record, context }) => `${context.tenant}-${record.name}`,
-    refresh: async () => null,
   });
 
   it('requires an adapter that can confirm the commit even without a controller', () => {
@@ -267,7 +265,7 @@ describe('entity change publication on the controller commit boundary', () => {
       .toThrow(expect.objectContaining({ extensions: expect.objectContaining({ code: 'UNSUPPORTED_AFTER_COMMIT' }) }));
   });
 
-  it('uses the snapshot of each joined write, after release, without waiting for the transport', async () => {
+  it('publishes each joined write on the type route after release without waiting for the transport', async () => {
     const published = [];
     let release;
     const blocked = new Promise((resolve) => { release = resolve; });
@@ -286,28 +284,25 @@ describe('entity change publication on the controller commit boundary', () => {
     });
     release();
     expect(published).toEqual([
-      ['["example","v1","a-draft","CommitParent"]', { kind: 'CREATED', id: '1' }, ['commit', 'release']],
-      ['["example","v1","a-new","CommitParent"]', { kind: 'UPDATED', id: '1' }, ['commit', 'release']],
-      ['["example","v1","a-new","CommitParent"]', { kind: 'UPDATED', id: '1' }, ['commit', 'release']],
-      ['["example","v1","a-new","CommitParent"]', { kind: 'DELETED', id: '1' }, ['commit', 'release']],
+      ['["example","v1","CommitParent"]', { kind: 'CREATED', id: '1' }, ['commit', 'release']],
+      ['["example","v1","CommitParent"]', { kind: 'UPDATED', id: '1' }, ['commit', 'release']],
+      ['["example","v1","CommitParent"]', { kind: 'UPDATED', id: '1' }, ['commit', 'release']],
+      ['["example","v1","CommitParent"]', { kind: 'DELETED', id: '1' }, ['commit', 'release']],
     ]);
   });
 
-  it('rejects attempts to route a deletion using a different partition from the removed record', async () => {
+  it('captures only the ID for publication and never converts or inspects unrelated fields', async () => {
     const publish = vi.fn();
-    const onError = vi.fn();
-    const f = setup({ changes: {
-      ...changes(publish), onError,
-      partition({ record }) {
-        record.name = 'unrelated';
-        return { name: record.name };
-      },
-    } });
-    f.records.set('1', { _id: '1', name: 'private' });
-    expect((await f.run('deleteparent', '1')).name).toBe('private');
-    expect(f.driver.commit).toHaveBeenCalledTimes(1);
-    expect(onError).toHaveBeenCalledWith(expect.any(Error), 'publish');
-    expect(publish).not.toHaveBeenCalled();
+    const f = setup({ changes: changes(publish) });
+    f.adapter.toObject = vi.fn(() => { throw new Error('must not convert'); });
+    f.records.set('1', { _id: '1', get sensitive() { throw new Error('must not inspect'); } });
+    await f.tx.withTransaction(null, async session => {
+      const removed = await f.api.deleteObject('CommitParent', { id: '1' }, session);
+      removed._id = 'changed after capture';
+      expect(publish).not.toHaveBeenCalled();
+    });
+    expect(f.adapter.toObject).not.toHaveBeenCalled();
+    expect(publish).toHaveBeenCalledWith('["example","v1","CommitParent"]', { kind: 'DELETED', id: '1' });
   });
 
   it('caps blocked sends without a backlog and releases capacity after they settle', async () => {
@@ -316,7 +311,6 @@ describe('entity change publication on the controller commit boundary', () => {
     const failures = [];
     const f = setup({ changes: {
       ...changes((_route, event) => { sent.push(event.id); return hold.promise; }),
-      partition: ({ record }) => record.name === 'excluded' ? null : 'tenant',
       onError: (error) => { failures.push(error.extensions.code); },
     } });
     await f.tx.withTransaction(null, async (session) => {
@@ -328,19 +322,17 @@ describe('entity change publication on the controller commit boundary', () => {
     expect(failures).toEqual(['ENTITY_CHANGE_LIMIT']);
     hold.resolve();
     await new Promise(resolve => { setImmediate(resolve); });
-    await f.api.saveObject('CommitParent', { name: 'excluded' });
     await f.api.saveObject('CommitParent', { name: 'again' });
-    expect(sent.slice(64)).toEqual(['67']);
+    expect(sent.slice(64)).toEqual(['66']);
   });
 
-  it.each(['partition', 'throw', 'reject'])('reports publication failure (%s) without changing the committed mutation or skipping its controller', async (failure) => {
+  it.each(['throw', 'reject'])('reports publication failure (%s) without changing the committed mutation or skipping its controller', async (failure) => {
     const error = Object.assign(new Error('offline'), { retryable: true });
     const phases = [];
     const configuration = changes(() => {
       if (failure === 'throw') throw error;
       return Promise.reject(error);
     });
-    if (failure === 'partition') configuration.partition = () => { throw error; };
     configuration.onError = (_, phase) => { phases.push(phase); };
     const committed = [];
     const f = setup({ changes: configuration, parent: { onSaveCommitted: (record) => committed.push(record.name) } });
@@ -353,41 +345,31 @@ describe('entity change publication on the controller commit boundary', () => {
     expect(phases).toEqual(['publish']);
   });
 
-  it.each(['transform', 'snapshot'])('reports a publisher-only %s failure after confirmation without aborting the update', async (failure) => {
-    const published = [];
+  it('reports ID capture failures only after confirmation and preserves transactional controller capture', async () => {
     const reports = [];
-    const error = new Error('conversion failed');
-    const f = setup({ changes: {
-      ...changes((route) => { published.push(route); }),
-      onError: (cause, phase) => { reports.push([cause, phase, f.events.slice()]); },
-    } });
-    f.records.set('1', { _id: '1', name: 'first' });
-    if (failure === 'transform') f.adapter.toObject = () => { throw error; };
-    else f.parent.onUpdated = (record) => { record.extra = { get secret() { throw error; } }; };
-    const result = await graphql({ schema: f.schema, contextValue: { tenant: 'a' },
-      source: 'mutation { updateparent(input: { id: "1", name: "changed" }) { id name } }' });
-    expect(result.errors).toBeUndefined();
-    expect(result.data.updateparent).toEqual({ id: '1', name: 'changed' });
-    expect(reports).toEqual([[error, 'publish', ['commit', 'release']]]);
-    expect(published).toEqual([]);
-  });
-
-  it('discards publisher capture errors on rollback and keeps required controller capture errors transactional', async () => {
-    const reports = [];
-    const f = setup({ changes: { ...changes(() => {}), onError: (error) => { reports.push(error); } } });
-    f.records.set('1', { _id: '1', name: 'first' });
-    f.adapter.toObject = () => { throw new Error('conversion failed'); };
-    await expect(f.tx.withTransaction(null, async (session) => {
-      await f.api.updateObject('CommitParent', { id: '1', name: 'changed' }, session);
+    const publish = vi.fn();
+    const f = setup({ changes: { ...changes(publish), onError: (error, phase) => reports.push([error, phase, f.events.slice()]) } });
+    const error = new Error('ID capture failed');
+    const invalid = { get _id() { throw error; } };
+    f.records.set('1', invalid);
+    await expect(f.tx.withTransaction(null, async session => {
+      await f.api.deleteObject('CommitParent', { id: '1' }, session);
       throw new Error('outer failure');
     })).rejects.toThrow('outer failure');
+    expect(reports).toEqual([]);
+    f.records.set('1', invalid);
+    await f.run('deleteparent', '1');
+    expect(reports).toEqual([[error, 'publish', ['rollback', 'release', 'commit', 'release']]]);
+    expect(publish).not.toHaveBeenCalled();
+    f.records.set('1', { _id: '1', name: 'first' });
+    f.adapter.toObject = () => { throw new Error('conversion failed'); };
     f.parent.onUpdateCommitted = () => {};
     await expect(f.api.updateObject('CommitParent', { id: '1', name: 'again' })).rejects.toThrow('conversion failed');
-    expect(f.events).toEqual(['rollback', 'release', 'rollback', 'release']);
-    expect(reports).toEqual([]);
+    expect(f.events.slice(-2)).toEqual(['rollback', 'release']);
+    expect(reports).toHaveLength(1);
   });
 
-  it('still calls the controller when an opaque value cannot be read again for publication', async () => {
+  it('never revisits the controller payload to publish after commit', async () => {
     const phases = [];
     const committed = [];
     const f = setup({ changes: { ...changes(() => {}), onError: (_, phase) => { phases.push(phase); } } });
@@ -400,7 +382,7 @@ describe('entity change publication on the controller commit boundary', () => {
       revoke();
     });
     expect(committed).toEqual(['changed']);
-    expect(phases).toEqual(['publish']);
+    expect(phases).toEqual([]);
   });
 
   it('keeps publication independent of controller changes to the committed result and callback errors', async () => {
@@ -416,7 +398,7 @@ describe('entity change publication on the controller commit boundary', () => {
       source: 'mutation { custom(input: { name: "first" }) { name } }' });
     expect(result.errors).toBeUndefined();
     expect(errors).toEqual(['callback failed']);
-    expect(published).toEqual([['["example","v1","a-first","CommitParent"]', { kind: 'CREATED', id: '1' }]]);
+    expect(published).toEqual([['["example","v1","CommitParent"]', { kind: 'CREATED', id: '1' }]]);
   });
 });
 

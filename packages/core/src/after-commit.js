@@ -1,3 +1,4 @@
+import { GraphQLID } from 'graphql';
 import SimfinityError from './errors/simfinity.error.js';
 
 const callbackNames = {
@@ -66,13 +67,12 @@ export const createAfterCommit = (adapter) => {
     validate(controller);
     const reporter = onError;
     let payload;
+    let event;
     const accepted = adapter.enqueueAfterCommit(session, async () => {
-      // One confirmed job per operation. Isolate the publisher's copy from the controller
-      // even if a custom scalar can no longer be inspected after commit.
       if (changes) {
         try {
-          if (Object.hasOwn(payload, 'error')) throw payload.error;
-          changes.publish({ typeName, operation, record: callback ? snapshot(payload.record) : payload.record, context });
+          if (Object.hasOwn(event, 'error')) throw event.error;
+          changes.publish(event);
         } catch (error) {
           changes.report(error, 'publish');
         }
@@ -94,13 +94,17 @@ export const createAfterCommit = (adapter) => {
       }
     });
     if (accepted) {
-      try {
-        payload = { record: snapshot(adapter.toObject(record)), args: callback && operation === 'save' ? snapshot(args) : undefined };
-      } catch (error) {
-        // Preserve required controller capture semantics. A best-effort publication alone
-        // must not abort the write or report a failed attempt that later rolls back.
-        if (callback) throw error;
-        payload = { error };
+      // Only controller callbacks need detached records. A best-effort signal
+      // captures just the ID and reports a capture failure only if this attempt commits.
+      if (changes) {
+        try {
+          event = { typeName, operation, id: GraphQLID.serialize(record._id ?? record.id) };
+        } catch (error) {
+          event = { error };
+        }
+      }
+      if (callback) {
+        payload = { record: snapshot(adapter.toObject(record)), args: operation === 'save' ? snapshot(args) : undefined };
       }
     } else if (!warned.has(typeName)) {
       warned.add(typeName);

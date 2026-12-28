@@ -122,6 +122,9 @@ export {
  * @returns {Function[]} Array of rule functions
  */
 const normalizeRule = (rule) => {
+  // Preserve the known row-independent grant for checks without a parent.
+  if (rule === true) return [allow()];
+
   if (typeof rule === 'function') {
     return [rule];
   }

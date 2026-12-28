@@ -33,7 +33,7 @@ describe.each([
   ['mongodb', 'PostgreSQL', mongo && postgres],
   ['postgres', 'PostgreSQL', postgres],
 ])('two API processes using %s storage and %s notifications', (engine, broker, enabled) => {
-  it.skipIf(!enabled)('fans out authorized changes, revokes access and refetches after reconnecting', async () => {
+  it.skipIf(!enabled)('fans out by native scope and resubscribes after host invalidation or disconnect', async () => {
     const dbName = 'fanout_' + randomUUID().replaceAll('-', '');
     const a = startApi(broker, dbName, engine);
     const b = startApi(broker, dbName, engine);
@@ -42,7 +42,12 @@ describe.each([
       additem(input: { tenant: "${tenant}", area: "${area}", title: "${title}" }) { id }
     }`);
     const edit = (id, title) => a('write', `mutation { updateitem(input: { id: "${id}", title: "${title}" }) { id } }`);
+    const remove = (id) => a('write', `mutation { deleteitem(id: "${id}") { id } }`);
     const both = async (kind) => expect(await Promise.all([a('next'), b('next')])).toEqual([event(kind), event(kind)]);
+    const change = async (values) => {
+      await b('change', values);
+      expect(await b('listeners')).toBe(0);
+    };
     const idle = { listeners: 0, errors: [] };
     try {
       expect(await a('open')).toEqual([]);
@@ -53,7 +58,7 @@ describe.each([
       const { additem: { id } } = await add('alpha', 'public', 'initial');
       await both('CREATED');
 
-      // A leak from another tenant or area on a different route
+      // All tenants and areas share a route. Leaking either hidden create
       // would deliver CREATED before the authorized UPDATED sentinel.
       await add('beta', 'public', 'different tenant');
       const { additem: hidden } = await add('alpha', 'private', 'different scope');
@@ -61,13 +66,28 @@ describe.each([
       await both('UPDATED');
       expect(await b('read', '{ items { title } }')).toEqual({ data: { items: [{ title: 'changed' }] } });
       expect((await b('read', '{ items { tenant } }')).errors).toHaveLength(1);
-      await a('write', `mutation { deleteitem(id: "${id}") { id } }`);
-      await both('DELETED');
-      expect(await a('cancel')).toEqual(idle);
+
+      // Even a formerly visible row has no post-delete proof for a scoped reader.
+      await remove(id);
+      const { additem: disposable } = await add('alpha', 'public', 'replacement');
+      await both('CREATED');
+      expect(await b('read', '{ items { title } }')).toEqual({ data: { items: [{ title: 'replacement' }] } });
+
+      // On the same delete, B's unrestricted reader gets DELETED while A's
+      // scoped reader sees only the subsequent authorized create.
+      await change({ role: 'admin' });
+      expect(await b('open')).toEqual([]);
+      await remove(disposable.id);
+      expect(await b('next')).toEqual(event('DELETED'));
+      await change({ role: 'reader' });
+      expect(await b('open')).toEqual([]);
+      const { additem: current } = await add('alpha', 'public', 'new');
+      await both('CREATED');
 
       // A has no listeners. B can still subscribe and obtain current data.
-      const { additem: current } = await add('alpha', 'public', 'new');
-      expect(await b('next')).toEqual(event('CREATED'));
+      expect(await a('cancel')).toEqual(idle);
+      await edit(current.id, 'remote');
+      expect(await b('next')).toEqual(event('UPDATED'));
       await b('disconnect');
       expect(await b('next')).toEqual({ done: true });
       expect(await b('cancel')).toEqual({ listeners: 0, errors: [expect.any(String)] });
@@ -81,17 +101,12 @@ describe.each([
       expect(await b('next')).toEqual(event('CREATED'));
       await a('write', `mutation { updateitem(input: { id: "${moving.id}", area: "private" }) { id } }`);
       expect(await b('read', '{ items { title } }')).toEqual({ data: { items: [{ title: 'offline' }] } });
-      await a('write', `mutation { deleteitem(id: "${moving.id}") { id } }`);
-      const { additem: marker } = await add('alpha', 'public', 'visible');
+      await remove(moving.id);
+      await add('alpha', 'public', 'visible');
       expect(await b('next')).toEqual(event('CREATED'));
-      await a('write', `mutation { deleteitem(id: "${marker.id}") { id } }`);
-      expect(await b('next')).toEqual(event('DELETED'));
 
-      // Changing the reader's scope requires a fresh subscription even within one tenant.
-      await b('change', { area: 'private' });
-      await edit(current.id, 'no longer visible');
-      expect(await b('next')).toEqual({ done: true });
-      expect((await b('cancel')).listeners).toBe(0);
+      // The host closes before changing the connection's identity or permissions.
+      await change({ area: 'private' });
       expect(await b('open')).toEqual([]);
       await edit(hidden.id, 'new scope');
       expect(await b('next')).toEqual(event('UPDATED'));
@@ -100,24 +115,28 @@ describe.each([
       await add('alpha', 'private', 'visible');
       expect(await b('next')).toEqual(event('CREATED'));
 
-      await b('change', { role: 'revoked' });
+      await change({ role: 'revoked' });
       await edit(hidden.id, 'revoked');
-      expect(await b('next')).toEqual({ done: true });
-      expect((await b('cancel')).listeners).toBe(0);
       expect(await b('open')).toHaveLength(1);
       expect(await b('listeners')).toBe(0);
 
-      await b('change', { role: 'reader' });
+      await change({ role: 'reader' });
       expect(await b('open')).toEqual([]);
-      await b('change', { tenant: 'beta' });
-      await edit(hidden.id, 'lost tenant');
-      expect(await b('next')).toEqual({ done: true });
-      expect((await b('cancel')).listeners).toBe(0);
-      await b('change', { tenant: 'alpha' });
+      await change({ id: 'other', tenant: 'beta', area: 'public' });
       expect(await b('open')).toEqual([]);
-      await b('change', { revision: 'v2' });
-      await edit(hidden.id, 'stale');
-      expect(await b('next')).toEqual({ done: true });
+      await edit(hidden.id, 'old tenant');
+      const { additem: beta } = await add('beta', 'public', 'new tenant');
+      expect(await b('next')).toEqual(event('CREATED'));
+
+      // Replace B's schema with a read-only variant of this deployment.
+      const introspect = '{ __schema { mutationType { name } } }';
+      expect((await b('read', introspect)).data.__schema.mutationType.name).toBe('Mutation');
+      await b('useReadOnlySchema');
+      expect(await b('listeners')).toBe(0);
+      expect((await b('read', introspect)).data.__schema.mutationType).toBeNull();
+      expect(await b('open')).toEqual([]);
+      await edit(beta.id, 'visible after replacement');
+      expect(await b('next')).toEqual(event('UPDATED'));
       expect((await b('cancel')).listeners).toBe(0);
     } finally {
       await Promise.all([a.close(true), b.close()]);

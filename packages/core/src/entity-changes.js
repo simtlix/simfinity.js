@@ -6,23 +6,22 @@ import { authorizeChanges, permitsDeletedId } from './auth/entity-changes.js';
 import { ForbiddenError } from './auth/errors.js';
 import { discardThenable, isThenable } from './auth/thenable.js';
 import SimfinityError from './errors/simfinity.error.js';
-import { isVirtualField } from './relation-storage.js';
 
 const kinds = { save: 'CREATED', update: 'UPDATED', state_changed: 'UPDATED', delete: 'DELETED' };
 const allowed = new Set(Object.values(kinds));
-const keys = new Set(['transport', 'namespace', 'revision', 'refresh', 'partition', 'onError']);
+const keys = new Set(['transport', 'namespace', 'revision', 'onError']);
 const plain = value => value !== null && typeof value === 'object'
   && [Object.prototype, null].includes(Object.getPrototypeOf(value));
 const token = value => typeof value === 'string' && value.length <= 256 && value.trim().length > 0;
-const route = ({ namespace, revision }, partition, type) => JSON.stringify([namespace, revision, partition, type]);
+const route = ({ namespace, revision }, type) => JSON.stringify([namespace, revision, type]);
 const invalid = () => new SimfinityError('Invalid entity change configuration', 'INVALID_ENTITY_CHANGES', 400);
 const overload = () => new SimfinityError('Entity change capacity exceeded', 'ENTITY_CHANGE_LIMIT', 503);
 const deny = () => { throw new ForbiddenError(); };
 
 const configuration = (options) => {
   if (!plain(options) || Reflect.ownKeys(options).some(key => !keys.has(key))) throw invalid();
-  const { namespace, revision, partition, refresh, transport, onError } = options;
-  if (!token(namespace) || !token(revision) || typeof partition !== 'function' || typeof refresh !== 'function'
+  const { namespace, revision, transport, onError } = options;
+  if (!token(namespace) || !token(revision)
     || typeof transport?.publish !== 'function' || typeof transport.subscribe !== 'function'
     || (onError !== undefined && typeof onError !== 'function')) throw invalid();
   const report = async (error, phase) => {
@@ -31,35 +30,17 @@ const configuration = (options) => {
     }
     try { console.error('Entity change failed', { phase }); } catch { /* Best effort. */ }
   };
-  return { namespace, revision, partition, refresh, report,
+  return { namespace, revision, report,
     publish: transport.publish.bind(transport), subscribe: transport.subscribe.bind(transport) };
-};
-
-// A string is only a routing hint. An object names the stored string columns that determine
-// the entire audience. Never accept a value on publish that differs from the committed record.
-const partitionKey = (value, record) => {
-  if (token(value)) return value;
-  if (!plain(value)) {
-    discardThenable(value);
-    throw invalid();
-  }
-  const entries = Object.entries(value).sort(([a], [b]) => a < b ? -1 : 1);
-  if (!entries.length || entries.length !== Reflect.ownKeys(value).length || entries.some(([key, item]) => !token(key) || !token(item)
-    || (record && (!Object.hasOwn(record, key) || record[key] !== item)))) throw invalid();
-  return Object.fromEntries(entries);
 };
 
 // No local work queue. Start bounded, independent sends only from confirmed callback jobs.
 const publisher = (config) => {
   let pending = 0;
-  return ({ typeName, operation, record, context }) => {
-    const partition = config.partition({ entityType: typeName, record: { ...record }, context });
-    if (partition === null) return;
-    const key = partitionKey(partition, record);
-    const id = GraphQLID.serialize(record._id ?? record.id);
+  return ({ typeName, operation, id }) => {
     if (!token(id) || !allowed.has(kinds[operation])) throw invalid();
     if (pending >= 64) throw overload();
-    const channel = route(config, key, typeName);
+    const channel = route(config, typeName);
     const event = { kind: kinds[operation], id };
     pending++;
     Promise.resolve().then(() => config.publish(channel, event))
@@ -86,27 +67,12 @@ const listDocuments = (query, hasResolver) => {
   return lists;
 };
 
-// Only a complete conjunction of equalities on stored String fields is a deletion proof.
-// Never infer visibility from an empty result, a former result or an opaque routing key.
-const coversDeletion = (type, args, partition) => {
-  if (typeof partition === 'string' || !plain(args)) return false;
-  const filters = Reflect.ownKeys(args).filter(key => key !== 'sort' && key !== 'pagination');
-  return filters.length === Object.keys(partition).length && filters.every(key => {
-    const field = type.getFields()[key];
-    const filter = args[key];
-    return Object.hasOwn(partition, key) && field && getNullableType(field.type) === GraphQLString
-      && !isVirtualField(field) && !field.extensions?.relation && plain(filter) && filter.value === partition[key]
-      && (filter.operator === undefined || filter.operator === 'EQ')
-      && Reflect.ownKeys(filter).every(name => name === 'value' || name === 'operator');
-  });
-};
-
 // Private operation identity, never a GraphQL argument or client-supplied context flag.
 // The generated resolver calls the probe only after normal path, middleware and scope checks.
 const probes = new WeakMap();
 export const changeProbe = info => probes.get(info?.operation);
 
-const checkList = async (schema, document, contextValue, partition, candidate) => {
+const checkList = async (schema, document, contextValue, candidate) => {
   const operation = { ...document.definitions[0] };
   let checked = false;
   let deletion = false;
@@ -117,7 +83,10 @@ const checkList = async (schema, document, contextValue, partition, candidate) =
     checked = true;
     if (!candidate) return [];
     if (candidate.kind === 'DELETED') {
-      deletion = permitsDeletedId(schema, type) && coversDeletion(type, args, partition);
+      // A missing row cannot prove past visibility. Only readers of the entire
+      // list with row-independent ID permissions can learn about a deletion.
+      deletion = plain(args) && Reflect.ownKeys(args).every(key => key === 'sort' || key === 'pagination')
+        && permitsDeletedId(schema, type);
       return [];
     }
     return find(candidate.id);
@@ -245,41 +214,26 @@ const subscription = (config, lists) => {
         type: new GraphQLNonNull(kind),
         args: { entityType: { type: new GraphQLNonNull(GraphQLString) } },
         resolve: event => event?.[source] ?? deny(),
-        async subscribe(parent, args, original, info) {
+        async subscribe(parent, args, context, info) {
           const { entityType } = args;
           const document = lists.get(entityType);
           if (!document) deny();
-          let subject;
-          let scopeKey;
-          let partition;
-          const authenticate = async () => {
-            const access = await config.refresh(original, entityType);
-            if (isThenable(access?.context)) {
-              discardThenable(access.context);
-              deny();
-            }
-            if (!access || access.schema !== info.schema || access.revision !== config.revision
-              || !token(access.subject) || !token(access.scopeKey)
-              || !access.context || typeof access.context !== 'object' || access.context === original
-              || Array.isArray(access.context)) deny();
-            subject ??= access.subject;
-            const key = partitionKey(access.partition);
-            partition ??= key;
-            scopeKey ??= access.scopeKey;
-            if (subject !== access.subject || JSON.stringify(partition) !== JSON.stringify(key) || scopeKey !== access.scopeKey) deny();
-            await authorizeChanges(parent, args, access.context, info);
-            return access.context;
-          };
+          if (isThenable(context)) {
+            discardThenable(context);
+            deny();
+          }
+          if (!context || typeof context !== 'object' || Array.isArray(context)) deny();
           const read = async candidate => {
-            const context = await authenticate();
-            const current = await checkList(info.schema, document, context, partition, candidate);
-            // A schema or principal can change while the native read is outstanding.
-            await authenticate();
-            return current;
+            await authorizeChanges(parent, args, context, info);
+            const visible = await checkList(info.schema, document, context, candidate);
+            // The host's subscription rule may revoke a session or retire the
+            // schema while an asynchronous list lookup is outstanding.
+            if (visible && candidate) await authorizeChanges(parent, args, context, info);
+            return visible;
           };
           try {
             await read();
-            return await listen(config, route(config, partition, entityType), read, source);
+            return await listen(config, route(config, entityType), read, source);
           } catch (error) {
             config.report(error, 'subscribe');
             return deny();

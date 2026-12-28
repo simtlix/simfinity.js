@@ -369,20 +369,8 @@ export interface AfterCommitOptions {
 
 /** Committed state-machine transitions are updates. */
 export type EntityChangeKind = 'CREATED' | 'UPDATED' | 'DELETED';
-/** An object asserts that these stored String equalities determine the complete deletion audience. */
-type EntityChangePartition = string | Readonly<Record<string, string>>;
 type EntityChangeMessage = { kind: EntityChangeKind; id: string };
 type EntityChangeCleanup = () => void | Promise<void>;
-type EntityChangeAccess = {
-  context: object;
-  subject: string;
-  /** Changes when the principal's effective grants or scope inputs change. Never sent to the broker. */
-  scopeKey: string;
-  partition: EntityChangePartition;
-  revision: string;
-  /** The exact active schema for this subject and partition, including any schema variant. */
-  schema: GraphQLSchema;
-} | null;
 
 /** Broadcast to every listener on the exact route. The ID stays inside the trusted transport and runtime. */
 export interface EntityChangeTransport {
@@ -395,15 +383,15 @@ export interface EntityChangeTransport {
   ): EntityChangeCleanup | Promise<EntityChangeCleanup>;
 }
 
+/**
+ * Subscription checks use the GraphQL context and generated list policies.
+ * Close the iterator when the principal, its permissions or the active schema changes.
+ */
 export interface EntityChangeOptions {
   namespace: string;
   /** The deployed schema and authorization policy revision. */
   revision: string;
   transport: EntityChangeTransport;
-  /** Return null to skip, a routing string, or the exact scope fields of the committed record for deletions. */
-  partition(input: { entityType: string; record: any; context: any }): EntityChangePartition | null;
-  /** Reauthenticate and provide the current access context and revision. Return null to deny. */
-  refresh(context: any, entityType: string): EntityChangeAccess | Promise<EntityChangeAccess>;
   onError?(error: unknown, phase: 'publish' | 'subscribe' | 'delivery' | 'cleanup'): void | Promise<void>;
 }
 

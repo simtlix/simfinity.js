@@ -2347,11 +2347,8 @@ void shared;
 ${singleton ? `import { configureAfterCommit } from '${name}'; configureAfterCommit(options);` : ''}`;
 
 const entityChangeTypes = (name, runtimeType, singleton = false) => `import type { EntityChangeKind, EntityChangeOptions, EntityChangeTransport } from '${name}';
-import type { GraphQLSchema } from 'graphql';
 ${singleton ? `import { configureEntityChanges } from '${name}';` : ''}
 declare const runtime: ${runtimeType};
-declare function activeSchema(tenant: string): GraphQLSchema;
-declare function authenticate(session: string, entityType: string): Promise<{ id: string; tenant: string; grants: string; revision: string } | null>;
 const transport: EntityChangeTransport = {
   async publish(route, event) {
     const kind: EntityChangeKind = event.kind;
@@ -2366,32 +2363,19 @@ const transport: EntityChangeTransport = {
 };
 const options: EntityChangeOptions = {
   namespace: 'test', revision: '1', transport,
-  partition({ entityType, record }) { return entityType === 'Book' && typeof record.tenant === 'string' ? record.tenant : null; },
-  async refresh(context, entityType) {
-    const user = await authenticate(context.session, entityType);
-    return user ? { context: { user }, subject: user.id, scopeKey: user.grants, partition: user.tenant, revision: user.revision, schema: activeSchema(user.tenant) } : null;
-  },
   onError(error, phase) { const source: 'publish' | 'subscribe' | 'delivery' | 'cleanup' = phase; void [source, error]; },
 };
 runtime.configureEntityChanges(options);
-runtime.configureEntityChanges({
-  ...options,
-  partition: ({ record }) => ({ tenant: String(record.tenant) }),
-  async refresh(context, entityType) {
-    const access = await options.refresh(context, entityType);
-    return access && { ...access, partition: { tenant: 'east' } };
-  },
-});
-// @ts-expect-error Only trusted string equality fields can prove the deletion audience.
-runtime.configureEntityChanges({ ...options, partition: () => ({ tenant: 1 }) });
 ${singleton ? 'configureEntityChanges(options);' : ''}
 runtime.createSchema(null, null, null, { entityChanges: true });
 // @ts-expect-error The schema flag is a boolean.
 runtime.createSchema(null, null, null, { entityChanges: options });
-// @ts-expect-error Every refresh must check the current revision.
-runtime.configureEntityChanges({ ...options, refresh: () => ({ context: {}, subject: 'a', scopeKey: 'grants', partition: 'one', schema: activeSchema('one') }) });
-// @ts-expect-error A revision alone cannot identify the active schema variant.
-runtime.configureEntityChanges({ ...options, refresh: () => ({ context: {}, subject: 'a', scopeKey: 'grants', partition: 'one', revision: '1' }) });
+// @ts-expect-error Publication routes do not accept application scope or identity functions.
+runtime.configureEntityChanges({ ...options, partition: () => 'custom' });
+// @ts-expect-error The GraphQL subscription supplies the context.
+runtime.configureEntityChanges({ ...options, refresh: () => ({}) });
+// @ts-expect-error Every node must declare the deployment revision.
+runtime.configureEntityChanges({ namespace: 'app', transport });
 // @ts-expect-error Listeners must return a cleanup function.
 runtime.configureEntityChanges({ ...options, transport: { ...transport, subscribe() {} } });
 // @ts-expect-error Arbitrary message payloads are unsupported.

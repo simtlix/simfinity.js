@@ -1,7 +1,7 @@
 import { ForbiddenError } from './errors.js';
 
-// Only the original generated field in its owning schema can use these checks. graphql-js
-// supplies the opening context to resolve(), so the source runs them with a fresh context.
+// Only the original generated field in its owning schema can use these checks.
+// The source runs them before listening and on delivery with the subscription context.
 const checks = new WeakMap();
 
 // Deletion has no parent on which to evaluate a field rule. Recognize only the

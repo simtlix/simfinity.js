@@ -21,7 +21,7 @@ describe.each(modes)('after-commit on %s', (mode) => {
     let callbackErrors = [];
     const notices = [];
     const published = [];
-    const route = (type) => JSON.stringify([namespace, 'v1', 'tenant', type.name]);
+    const route = (type) => JSON.stringify([namespace, 'v1', type.name]);
     const context = Object.freeze({ requestId: 'synthetic-143' });
     const run = (source, variableValues, value = context) => graphql({ schema, source, variableValues, contextValue: value });
     const add = (input) => run('mutation($input:CommitDBParentInput!){addparent(input:$input){id name state}}', { input });
@@ -71,8 +71,6 @@ describe.each(modes)('after-commit on %s', (mode) => {
           publish: (channel, signal) => { published.push([channel, signal]); },
           subscribe: () => () => {},
         },
-        partition: () => 'tenant',
-        refresh: async () => null,
         onError: (error) => { callbackErrors.push(error); },
       });
       schema = api.createSchema(undefined, undefined, undefined, { transaction: { types: [Parent] } });

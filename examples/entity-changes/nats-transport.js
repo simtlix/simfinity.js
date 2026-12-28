@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-// One exact subject per trusted route. Even dots and wildcards in a partition
+// One exact subject per trusted route. Even dots and wildcards in a namespace
 // name cannot change the NATS subject hierarchy.
 const subjectFor = (route) => 'simfinity.changes.' + createHash('sha256').update(route).digest('base64url');
 

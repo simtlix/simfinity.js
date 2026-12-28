@@ -6,16 +6,33 @@ application-owned adapters implement the same `entityChanged` transport.
 See [the two-process checks](#two-process-checks) to exercise the generated
 GraphQL schema through either broker.
 
-Pass `transport` to `configureEntityChanges` on each runtime. Keep namespace,
-revision and trusted partition rules consistent across processes. Restrict
-broker access to trusted services. Routes use a digest for safe naming, and
-the internal JSON message contains the record ID and kind. Clients only
-receive a kind after authorization.
+Configure each runtime before building its schema. Use the same application
+namespace and schema revision on every participating process.
+
+```javascript
+runtime.configureEntityChanges({ namespace: 'inventory', revision: 'v1', transport });
+const schema = runtime.createSchema(undefined, undefined, undefined, { entityChanges: true });
+```
+
+The adapters digest the route `[namespace, revision, typeName]` for safe
+naming. All tenants of one entity type share a route. Restrict broker access
+to trusted services because the internal JSON message includes a record ID.
+Each node uses its own GraphQL authorization rules and the generated list's
+`scope.find` with the original subscription context. Clients receive only an
+authorized change kind. A reader with any row filter receives no `DELETED`
+signal, even for a previously visible row. The example permits this signal
+for an administrator with unrestricted list access.
+
+The host owns authentication and the lifetime of each subscription. Cancel
+affected streams with `await stream.return()` when the identity, role, scope
+or schema changes. Open a new subscription with the current authenticated
+context and schema. Retire old streams on every node during a revision change.
 
 Delivery is best effort. Publication starts after commit. A broken listener
 ends the affected streams. The adapters discard malformed JSON without
-interrupting subscribers. After reconnecting, subscribe and refetch the
-authorized view through generated queries.
+interrupting subscribers. Refetch the authorized view through generated queries
+after subscribing or reconnecting. Also refetch independently to catch missed
+events, scoped deletions and rows that have left the authorized view.
 
 ## Core NATS
 

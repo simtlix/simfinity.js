@@ -36,7 +36,7 @@ const yoga = createYoga({ schema, plugins: [authPlugin] });
 
 **`defaultPolicy`**: exactly `'DENY'` (default) or `'ALLOW'`, applied only when no exact or wildcard rule is configured. Factories throw `TypeError` for other values and for malformed permission maps or configured rules. A configured `null`, `undefined`, unknown object, or empty rule array cannot fall back to the default policy.
 
-The generated `Subscription.entityChanged` is special. Store its permission check with the original field instead of wrapping `resolve` with the opening context. The subscription source checks it with refreshed context before opening and during delivery, alongside normal authorization of a generated list. A schema copy must never install a wrapper on the original field through a shared reference.
+The generated `Subscription.entityChanged` is special. Store its permission check with the original field instead of wrapping `resolve` with the opening context. The subscription source checks it with the original subscription context before opening and during delivery, alongside generated list permissions and scope. The host owns revocation and cancellation. A deletion may signal only if there are no list predicates and all ID grants are row independent. A schema copy must never install a wrapper on the original field through a shared reference.
 
 ## Permission Map Structure
 
