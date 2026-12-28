@@ -11,6 +11,12 @@ import library from '../../package.json';
 
 This documentation covers Simfinity.js **{{ library.version }}**, for **MongoDB and PostgreSQL**. All seven packages, including the JavaScript client, are versioned together (see the [client guide](../guide/client)).
 
+## Upgrade to 3.23.0
+
+Version 3.23.0 adds opt-in [entity change subscriptions](../guide/entity-changes) for MongoDB and PostgreSQL ([#245](https://github.com/simtlix/simfinity.js/issues/245)). Upgrade the Simfinity packages together. Existing schemas keep their behavior without configuration. No database migration or broker library is required by the runtime.
+
+To enable the feature, configure a server-side fanout transport, set `entityChanges: true` on the desired schemas and grant access to the subscription field under its actual root name. The generated list's permissions and `scope.find` govern delivery. Clients receive `CREATED` and `UPDATED` only. Refresh independently for deletions and lost visibility. Retire existing subscriptions when changing grants or schema revisions.
+
 ## Upgrade to 3.22.2
 
 Version 3.22.2 includes the MCP Index README badge and the repository's development lockfile update from Hono 4.13.23 to 4.13.28 ([#238](https://github.com/simtlix/simfinity.js/pull/238), [#240](https://github.com/simtlix/simfinity.js/issues/240)). The latter addresses [GHSA-fchq-xxfc-3c5m](https://github.com/advisories/GHSA-fchq-xxfc-3c5m) in the transitive dependency used by the development MCP SDK. There is no generated API change or database migration.
