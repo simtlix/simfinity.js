@@ -74,7 +74,7 @@ export const createAfterCommit = (adapter) => {
       if (changes) {
         try {
           if (Object.hasOwn(event, 'error')) throw event.error;
-          changes.publish(event);
+          await changes.publish(event);
         } catch (error) {
           changes.report(error, 'publish');
         }

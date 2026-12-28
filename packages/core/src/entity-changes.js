@@ -34,18 +34,48 @@ const configuration = (options) => {
     publish: transport.publish.bind(transport), subscribe: transport.subscribe.bind(transport) };
 };
 
-// No local work queue. Start bounded, independent sends only from confirmed callback jobs.
+const maxSends = 64;
+const maxCandidates = 256;
+
+// Pause the existing after-commit drain only when all send slots are busy.
+// Concurrent drains share one wake-up. A stalled broker costs one timeout
+// per saturation period, not another timeout for every remaining child.
 const publisher = (config) => {
   let pending = 0;
-  return ({ typeName, operation, id }) => {
+  let waiting = 0;
+  let capacity;
+  let resume;
+  const waitForSlot = () => new Promise(resolve => {
+    const timer = setTimeout(() => resolve(false), 1000);
+    resume = () => {
+      clearTimeout(timer);
+      resume = capacity = undefined;
+      resolve(true);
+    };
+  });
+  return async ({ typeName, operation, id }) => {
     if (!token(id) || !allowed.has(kinds[operation])) throw invalid();
-    if (pending >= 64) throw overload();
+    if (pending >= maxSends) {
+      if (waiting >= maxSends) throw overload();
+      waiting++;
+      try {
+        while (pending >= maxSends) {
+          capacity ??= waitForSlot();
+          if (!await capacity) throw overload();
+        }
+      } finally {
+        waiting--;
+      }
+    }
     const channel = route(config, typeName);
     const event = { kind: kinds[operation], id };
     pending++;
     Promise.resolve().then(() => config.publish(channel, event))
       .catch(error => { config.report(error, 'publish'); })
-      .finally(() => { pending--; });
+      .finally(() => {
+        pending--;
+        resume?.();
+      });
   };
 };
 
@@ -97,7 +127,9 @@ const checkList = async (schema, document, contextValue, candidate) => {
 // Only unverified candidates are buffered. Never close the stream or disclose a denial
 // on the timing of a private event. Pulls and idle checks revalidate independently.
 const listen = async (config, channel, read, source) => {
-  const buffer = [];
+  // Coalesce identical pending invalidations, keeping the first arrival's
+  // position. Once a check starts, another change needs its own fresh read.
+  const buffer = new Map();
   const done = { done: true, value: undefined };
   let stop = null;
   let closing;
@@ -117,7 +149,7 @@ const listen = async (config, channel, read, source) => {
   };
   const close = () => {
     if (!closing) {
-      buffer.length = 0;
+      buffer.clear();
       finish(done);
       closing = Promise.resolve().then(cleanup).then(() => done);
     }
@@ -127,8 +159,9 @@ const listen = async (config, channel, read, source) => {
   const drain = async () => {
     if (checking || renewal || !waiting) return;
     checking = true;
-    while (waiting && buffer.length) {
-      const candidate = buffer.shift();
+    while (waiting && buffer.size) {
+      const [key, candidate] = buffer.entries().next().value;
+      buffer.delete(key);
       try {
         const visible = await read(candidate);
         if (renewal) await renewal;
@@ -158,8 +191,10 @@ const listen = async (config, channel, read, source) => {
       }
       const { kind, id } = event;
       if (!token(id) || !allowed.has(kind)) throw invalid();
-      if (buffer.length >= 32) throw overload();
-      buffer.push({ kind, id });
+      const key = kind + id;
+      if (buffer.has(key)) return;
+      if (buffer.size >= maxCandidates) throw overload();
+      buffer.set(key, { kind, id });
       drain();
     } catch (error) {
       config.report(error, 'delivery');
@@ -193,13 +228,13 @@ const listen = async (config, channel, read, source) => {
   };
 };
 
-const subscription = (config, lists) => {
+const subscription = (config, lists, name) => {
   const source = Symbol('authorized change');
   const kind = new GraphQLEnumType({
     name: 'EntityChangeKind', values: { CREATED: {}, UPDATED: {} },
   });
   return new GraphQLObjectType({
-    name: 'Subscription',
+    name,
     fields: {
       entityChanged: {
         type: new GraphQLNonNull(kind),
@@ -245,6 +280,6 @@ export const createEntityChanges = (afterCommit) => {
       afterCommit.setPublisher(publisher(next), next.report);
       config = next;
     },
-    build: (query, hasResolver) => subscription(config, listDocuments(query, hasResolver)),
+    build: (query, hasResolver, name) => subscription(config, listDocuments(query, hasResolver), name),
   };
 };

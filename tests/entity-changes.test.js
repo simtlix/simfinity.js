@@ -399,12 +399,27 @@ describe('entity change delivery boundaries', () => {
     expect(f.listeners.size).toBe(0);
   });
 
+  it('coalesces buffered duplicates and checks a distinct visible change after a hidden burst', async () => {
+    const find = vi.fn((_model, _type, _args, _session, { requiredId }) => requiredId === 'ok' ? [{ _id: 'ok' }] : []);
+    const f = fixture({ adapter: { find } });
+    const stream = await f.open(f.build());
+    const pending = stream.next();
+    for (let i = 0; i < 1000; i++) f.emit('CREATED', String(i % 100));
+    f.emit('UPDATED', 'ok');
+    f.emit('CREATED', 'ok');
+    expect(f.errors).toEqual([]);
+    expect(await pending).toEqual(change('UPDATED'));
+    expect(await stream.next()).toEqual(change('CREATED'));
+    expect(find).toHaveBeenCalledTimes(102);
+    await stream.return();
+  });
+
   it('bounds a stalled reader and never closes it for a flood of unverified messages', async () => {
     const f = fixture();
     f.rows.push({ _id: 'ok', team: 'alpha' });
     const stream = await f.open(f.build());
     f.emit('UPDATED', 'ok');
-    for (let i = 0; i < 100; i++) f.emit('UPDATED', String(i));
+    for (let i = 0; i < 300; i++) f.emit('UPDATED', String(i));
     expect(f.errors.some(({ error }) => error.extensions?.code === 'ENTITY_CHANGE_LIMIT')).toBe(true);
     expect(await stream.next()).toEqual(change('UPDATED'));
     expect(f.listeners.size).toBe(1);

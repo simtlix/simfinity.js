@@ -315,25 +315,61 @@ describe('entity change publication on the controller commit boundary', () => {
     expect(publish).not.toHaveBeenCalled();
   });
 
-  it('caps blocked sends without a backlog and releases capacity after they settle', async () => {
-    const hold = Promise.withResolvers();
+  it('keeps the parent signal across multiple waves of nested publications after release', async () => {
     const sent = [];
     const failures = [];
+    let active = 0;
+    let peak = 0;
     const f = setup({ changes: {
-      ...changes((_route, event) => { sent.push(event.id); return hold.promise; }),
-      onError: (error) => { failures.push(error.extensions.code); },
+      ...changes(async (route, { kind }) => {
+        sent.push([JSON.parse(route)[2], kind, f.events.at(-1)]);
+        peak = Math.max(++active, peak);
+        await new Promise(resolve => { setTimeout(resolve, 5); });
+        active--;
+      }),
+      onError: error => { failures.push(error); },
     } });
-    await f.tx.withTransaction(null, async (session) => {
-      for (let index = 0; index < 65; index++) {
-        await f.api.saveObject('CommitParent', { name: String(index) }, session);
-      }
-    });
-    expect(sent).toHaveLength(64);
-    expect(failures).toEqual(['ENTITY_CHANGE_LIMIT']);
-    hold.resolve();
-    await new Promise(resolve => { setImmediate(resolve); });
-    await f.api.saveObject('CommitParent', { name: 'again' });
-    expect(sent.slice(64)).toEqual(['66']);
+    await f.run('addparent', { name: 'order', children: { added: Array.from({ length: 130 }, (_, i) => ({ name: String(i) })) } });
+    expect(sent).toHaveLength(131);
+    expect(sent.at(-1)).toEqual(['CommitParent', 'CREATED', 'release']);
+    expect(sent.slice(0, -1).every(([type]) => type === 'CommitChild')).toBe(true);
+    expect(peak).toBe(64);
+    expect(failures).toEqual([]);
+  });
+
+  it('bounds the wait for stalled sends, skips further excess and resumes when capacity returns', async () => {
+    vi.useFakeTimers();
+    const hold = Promise.withResolvers();
+    try {
+      const sent = [];
+      const failures = [];
+      const f = setup({ changes: {
+        ...changes((_route, event) => { sent.push(event.id); return hold.promise; }),
+        onError: (error) => { failures.push(error.extensions.code); },
+      } });
+      const completed = vi.fn();
+      const write = f.tx.withTransaction(null, async (session) => {
+        for (let index = 0; index < 68; index++) {
+          await f.api.saveObject('CommitParent', { name: String(index) }, session);
+        }
+      }).then(completed);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(sent).toHaveLength(64);
+      expect(completed).not.toHaveBeenCalled();
+      expect(f.events).toEqual(['commit', 'release']);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(completed).toHaveBeenCalledOnce();
+      await write;
+      expect(failures).toEqual(Array(4).fill('ENTITY_CHANGE_LIMIT'));
+      hold.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      await f.api.saveObject('CommitParent', { name: 'again' });
+      expect(sent.slice(64)).toEqual(['69']);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      hold.resolve();
+      vi.useRealTimers();
+    }
   });
 
   it.each(['throw', 'reject'])('reports publication failure (%s) without changing the committed mutation or skipping its controller', async (failure) => {

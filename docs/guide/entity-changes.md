@@ -38,7 +38,7 @@ runtime.configureEntityChanges({
 const schema = runtime.createSchema(null, null, null, { entityChanges: true });
 const plugin = auth.createAuthPlugin({
   ...permissions, // Includes RootQueryType.series and Serie.id.
-  Subscription: { entityChanged: auth.requireAuth() },
+  [schema.getSubscriptionType().name]: { entityChanged: auth.requireAuth() },
 });
 
 // For graphql-js. In Yoga, install the plugin through plugins instead.
@@ -46,6 +46,8 @@ plugin.onSchemaChange({ schema });
 ```
 
 Call `configureEntityChanges` once per runtime, including on nodes that only write. The boolean schema flag separately exposes the generated subscription. Omitting both preserves existing behavior. Core, SQL and the database packages export `EntityChangeOptions`, `EntityChangeTransport` and `EntityChangeKind`.
+
+By default, the generated root is `Subscription`. If your domain already uses that name, Simfinity keeps the domain type and tries `RootSubscriptionType`, `RootSubscriptionType2` and so on until a name is free. Use the actual root name for permissions on each schema as shown above. Keep grants for a domain type named `Subscription` separate. The enum name `EntityChangeKind` is reserved when the feature is enabled.
 
 ## Authorization and visibility
 
@@ -62,7 +64,7 @@ const stream = await subscribe({
 if (stream.errors) throw stream.errors[0];
 ```
 
-Before listening, Simfinity checks `Subscription.entityChanged` and executes the generated list's authorization, middleware and `scope.find` with that same context. The check selects and sorts by `id` on page one with size one, so the root and ID path permissions apply even to an empty list. The original generated field, auth plugin and readable, unmasked identity are required. Leave the sort and pagination intact.
+Before listening, Simfinity checks the subscription root’s `entityChanged` field and executes the generated list's authorization, middleware and `scope.find` with that same context. The check selects and sorts by `id` on page one with size one, so the root and ID path permissions apply even to an empty list. The original generated field, auth plugin and readable, unmasked identity are required. Leave the sort and pagination intact.
 
 Each create or update reruns the same checks. The adapter adds a mandatory ID condition to the scoped read. The resulting GraphQL row must have that exact ID after field authorization. A restricted or missing row produces no signal. A separate `get_by_id` scope only governs by-ID queries. Subscribers watch a type, independent of any particular client filter or page. Awareness of a change to a visible entity includes changes to protected fields. Deny subscriptions if that awareness is sensitive.
 
@@ -86,7 +88,7 @@ A reader in area A gets a task update only if the task's team currently belongs 
 await stream.return();
 ```
 
-Keep the host's session invalidation and subscription registration coordinated so a grant revoked during setup cannot leave a stale listener. A native `Subscription.entityChanged` rule can also check current session validity and compare `info.schema` with the active schema. Simfinity rechecks the rule before delivering a result, including after an asynchronous list lookup. Each pull and an independent 30-second timer while waiting recheck access. An independent denial ends the stream. A denial triggered by a broker event produces no public error, result or disconnect.
+Keep the host's session invalidation and subscription registration coordinated so a grant revoked during setup cannot leave a stale listener. A native rule on the subscription root’s `entityChanged` field can also check current session validity and compare `info.schema` with the active schema. Simfinity rechecks the rule before delivering a result, including after an asynchronous list lookup. Each pull and an independent 30-second timer while waiting recheck access. An independent denial ends the stream. A denial triggered by a broker event produces no public error, result or disconnect.
 
 Use the same `revision` across nodes serving the same deployment. Change it when schema or policy definitions change. Different revisions have separate routes. A route cannot retire old connections. Install the auth plugin on each newly issued [original schema or variant](./schema#original-schema-families) and retire the old streams.
 
@@ -124,10 +126,12 @@ A future adapter for [Amazon MQ for RabbitMQ](https://docs.aws.amazon.com/amazon
 
 The existing [after-commit lifecycle](./controllers#after-commit-callbacks) captures these operations, including nested entities. A transition uses only the transition callback path. Only the confirmed outer attempt publishes. A failed attempt, rollback, unconfirmed commit or externally owned native session emits nothing. Direct driver writes and embedded values have no independent lifecycle. No controller boilerplate or application-managed database transaction is needed.
 
-Publication captures only the serialized ID, type and operation. Controller callbacks retain their usual detached records. The mutation does not await broker I/O or listeners. Keep transport entry points and error reporting nonblocking. Delivery latency includes broker transit, permission checks and any scoped read.
+Publication captures only the serialized ID, type and operation. Controller callbacks retain their usual detached records. The mutation can wait for send capacity after commit. It never waits for client consumption. Keep transport entry points and error reporting nonblocking. Delivery latency includes broker transit, permission checks and any scoped read.
 
 Opening and renewing a subscription execute the list policies without fetching rows. Each create or update requires at most one candidate lookup per active reader. Both bundled adapters pin the ID alongside the native scope and limit the result to one row. A custom adapter must honor `find`'s `requiredId` in addition to all predicates. There is no authorized-ID cache or list-size ceiling. Costs still depend on listener count, broker traffic, indexes, joins and policy work. The [physical scale test](https://github.com/simtlix/simfinity.js/blob/master/tests/integration/entity-changes-scale.test.js) checks the actual database commands with 5,000 visible rows.
 
-- Each subscription buffers up to 32 unverified candidates. Each runtime allows up to 64 outstanding publications. Excess work is dropped and reported. Buffered messages are checked when consumed. Cancelling the iterator discards them. Limit simultaneous subscriptions at the host.
+- Each runtime allows 64 concurrent sends. When all are busy, up to 64 transactions can pause their existing after-commit callbacks until a slot opens. This happens after database cleanup. A large nested write can wait several times, increasing response latency. If no slot opens within one second, the runtime drops and reports excess signals until a send settles. Further callers beyond the waiting limit also drop excess signals. Set transport deadlines so stalled sends eventually settle.
+- Each subscription holds up to 256 distinct pending pairs of change kind and ID. Repeats coalesce until the lookup starts. Each lookup uses the reader's current permissions and scope. Cancellation clears the buffer.
+- Candidates share a route before authorization. Traffic outside a reader's scope, including another tenant's changes, can fill the buffer and cause a later visible change to be missed. A full buffer drops new candidates and reports the overflow privately. It never signals or disconnects a client because of hidden activity. Limit simultaneous subscriptions and keep the independent client refresh.
 - `onError(error, phase)` receives server-side failures during `publish`, `subscribe`, `delivery` or `cleanup`. By default only the phase is logged. Keep operational errors private. Publishing failures cannot change a committed response.
 - UI invalidations are best effort. Messages can be lost, duplicated or reordered. A crash between commit and publication can lose a change. There is no atomic database-to-broker delivery, exactly-once guarantee, retry worker, outbox or durable business effect. Use an independently designed durable integration when a business operation requires one.

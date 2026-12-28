@@ -4586,6 +4586,14 @@ const buildTransaction = ({ name, types }, query, mutation, shadowedRoots) => {
   return { field, state };
 };
 
+// Use the completed roots so even types reachable only through input fields keep their names.
+const subscriptionRootName = (roots) => {
+  if (!findSchemaType(roots, 'Subscription')) return 'Subscription';
+  let name = 'RootSubscriptionType';
+  for (let n = 2; findSchemaType(roots, name); n += 1) name = `RootSubscriptionType${n}`;
+  return name;
+};
+
 const createSchema = (includedQueryTypes, includedMutationTypes, includedCustomMutations, options) => {
   Object.values(typesDict.types).forEach(({ controller }) => afterCommit.validate(controller));
   // Reject before models, resolvers or roots are built, so a rejected schema changes nothing.
@@ -4607,12 +4615,8 @@ const createSchema = (includedQueryTypes, includedMutationTypes, includedCustomM
   const applicationTypes = includedApplicationTypes(includedQueryTypes, includedMutationTypes,
     includedCustomMutations, includedCustomQueries);
   assertFieldMetadataNamesFree(applicationTypes);
-  if (entityChanges) {
-    for (const name of ['Subscription', 'EntityChangeKind']) {
-      if (findSchemaType(applicationTypes, name, null, { inputFields: false })) {
-        throw invalidSchemaOptions(`entityChanges reserves ${name}`);
-      }
-    }
+  if (entityChanges && findSchemaType(applicationTypes, 'EntityChangeKind', null, { inputFields: false })) {
+    throw invalidSchemaOptions('entityChanges reserves EntityChangeKind');
   }
   const referencedTypes = collectReferencedTypes();
   // Entities, which keep their own stored identity: connect() types and relation targets.
@@ -4686,7 +4690,8 @@ const createSchema = (includedQueryTypes, includedMutationTypes, includedCustomM
   const built = transaction && buildTransaction(transaction, query, mutation, shadowedRoots);
   if (built) mutation = withTransactionField(mutation, transaction.name, built.field);
 
-  const subscription = entityChanges && shared.entityChanges.build(query, hasApplicationResolver);
+  const subscription = entityChanges && shared.entityChanges.build(query, hasApplicationResolver,
+    subscriptionRootName([query, mutation]));
   const schema = constructSchema(query, mutation, reserveVersionNames, subscription);
   if (subscription) registerChangeField(schema);
   if (built) recordTransactionState(built.field, built.state);

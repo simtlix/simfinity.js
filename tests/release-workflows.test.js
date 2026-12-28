@@ -376,6 +376,29 @@ describe('documentation deploys only move GitHub Pages forward (#123)', () => {
   });
 });
 
+describe('database integration for entity changes (#245)', () => {
+  it('requires a passing MongoDB and NATS fanout run without a PostgreSQL URI', () => {
+    const job = workflows['database-integration.yml'].jobs.integration;
+    const targets = job.strategy.matrix.include.filter(target => target.nats);
+    expect(targets).toHaveLength(1);
+    expect(targets[0].nats).toMatch(/^nats:2/);
+    expect(job.services.nats).toMatchObject({ image: '${{ matrix.nats || \'\' }}', ports: ['4222:4222'] });
+    const step = stepRunning(job, /entity-changes-fanout\.test\.js/);
+    expect(step.if).toBe('matrix.nats != \'\'');
+    expect(job.steps.slice(0, job.steps.indexOf(step)).some(item => /rs\.initiate/.test(item.run))).toBe(true);
+    expect(step.env).toEqual({
+      SIMFINITY_MONGODB_URI: expect.stringMatching(/^mongodb:\/\/127\.0\.0\.1:27017\/.+\?replicaSet=rs0&directConnection=true$/),
+      SIMFINITY_NATS_URL: 'nats://127.0.0.1:4222',
+    });
+    expect(commands(step.run)).toEqual([
+      'unset SIMFINITY_POSTGRES_URI',
+      'npm ci --prefix examples/entity-changes',
+      'npm test -- tests/integration/entity-changes-fanout.test.js -t NATS --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/nats.json"',
+      'jq -e \'.numPassedTests > 0\' "$RUNNER_TEMP/nats.json"',
+    ]);
+  });
+});
+
 describe('pull request CI cancels superseded runs only (#147)', () => {
   it.each([
     ['master.yml', 'library-ci'],

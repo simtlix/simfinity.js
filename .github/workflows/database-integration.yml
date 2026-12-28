@@ -37,10 +37,15 @@ jobs:
           - postgres: '16-alpine'
             mongo: '8.0'
             database: pg16_mongo8
+            nats: 'nats:2'
           - postgres: '18-alpine'
             mongo: '8.0'
             database: pg18_mongo8
     services:
+      nats:
+        # An empty image skips this service on the other matrix targets.
+        image: ${{ matrix.nats || '' }}
+        ports: ['4222:4222']
       mongo-standalone:
         image: mongo:${{ matrix.mongo }}
         ports: ['27018:27017']
@@ -88,5 +93,16 @@ jobs:
           SIMFINITY_STANDALONE_MONGODB_URI: mongodb://127.0.0.1:27018/simfinity_standalone_${{ matrix.database }}
           SIMFINITY_TEST_MONGODB_URI: mongodb://127.0.0.1:27017/simfinity_upstream_${{ matrix.database }}?replicaSet=rs0&directConnection=true
           SIMFINITY_POSTGRES_URI: postgresql://postgres:simfinity@127.0.0.1:5432/simfinity_test
+      - name: Run MongoDB and NATS fanout without a PostgreSQL URI
+        if: matrix.nats != ''
+        env:
+          SIMFINITY_MONGODB_URI: mongodb://127.0.0.1:27017/simfinity_nats?replicaSet=rs0&directConnection=true
+          SIMFINITY_NATS_URL: nats://127.0.0.1:4222
+        run: |
+          unset SIMFINITY_POSTGRES_URI
+          npm ci --prefix examples/entity-changes
+          npm test -- tests/integration/entity-changes-fanout.test.js -t NATS --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/nats.json"
+          # Vitest exits successfully when every matching test is skipped.
+          jq -e '.numPassedTests > 0' "$RUNNER_TEMP/nats.json"
       - if: always()
         run: docker rm -f simfinity-mongo
