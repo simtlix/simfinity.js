@@ -7,7 +7,9 @@ See [the two-process checks](#two-process-checks) to exercise the generated
 GraphQL schema through either broker.
 
 Configure each runtime before building its schema. Use the same application
-namespace and schema revision on every participating process.
+namespace and schema revision on every participating process. The `'typed'`
+example requires [3.24.0 or later](../../docs/resources/compatibility.md).
+Use `true` for the event alone on 3.23.0.
 
 ```javascript
 runtime.configureEntityChanges({ namespace: 'inventory', revision: 'v1', transport });
@@ -42,9 +44,13 @@ ends the affected streams. The adapters discard malformed JSON without
 interrupting subscribers. Even a burst of visible updates can overflow the
 subscriber's buffer without notifying the client. Use [reconcile.js](./reconcile.js)
 to [replace the view from a scoped query](../../docs/guide/entity-changes.md#keep-the-view-current).
-Patches are optional. The example groups hints with a one-second maximum
-wait, repeats a query when more hints arrive during a read and refreshes on
-focus and a timer even without a hint. Call `refresh()` on reconnect.
+Patches are optional. The example groups hints for up to one second, even
+during a read. A refresh due while busy waits for the read and a pause of
+250 ms on success or one second on failure. Only one follow-up is pending.
+Focus and a timer refresh the view even without hints. Call `refresh()` on
+each Yoga SSE `open` or graphql-ws `connected`. A WebSocket connection can
+open before the operation starts listening. The independent refresh covers
+changes missed in that gap.
 Call `stop()` and clear the view when access changes.
 
 ## Core NATS

@@ -12,7 +12,7 @@ Simfinity generates GraphQL schemas, CRUD queries and mutations from `GraphQLObj
 - **Language**: JavaScript (ES modules, `"type": "module"`)
 - **Runtime**: Node.js >= 18.18.0 for consumers; Node.js 24 for development/CI
 - **GraphQL**: `graphql` ^16 (peer dependency)
-- **Databases**: MongoDB via `mongoose` ^8; PostgreSQL >=15 via `pg` ^8
+- **Databases**: MongoDB via `mongoose` `^8.24.10 || ^9.13.4` and PostgreSQL >=15 via `pg` ^8
 - **Testing**: Vitest
 - **Linting**: ESLint 9 (flat config)
 - **Server integration**: GraphQL Yoga with Envelop plugins

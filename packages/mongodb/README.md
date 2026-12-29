@@ -91,7 +91,7 @@ The [MongoDB quick start](https://simtlix.github.io/simfinity.js/guide/getting-s
 | Relationships | Embedded and referenced relations with generated resolvers | [Relationships](https://simtlix.github.io/simfinity.js/guide/relationships.html) |
 | Aggregation | Group-by queries with SUM, COUNT, AVG, MIN and MAX | [Aggregation](https://simtlix.github.io/simfinity.js/reference/aggregation.html) |
 | Validation | Field and type validators, validated scalars | [Validation](https://simtlix.github.io/simfinity.js/guide/validation.html) |
-| Entity change subscriptions | Use `configureEntityChanges` with `entityChanges: true` for signals or `'typed'` to also select authorized fields after commit | [Entity change subscriptions](https://simtlix.github.io/simfinity.js/guide/entity-changes.html) |
+| Entity change subscriptions | Use `configureEntityChanges` with `entityChanges: true` for signals on 3.23.0 or `'typed'` (requires 3.24.0 or later) to also select authorized fields after commit | [Entity change subscriptions](https://simtlix.github.io/simfinity.js/guide/entity-changes.html) |
 | Controllers and hooks | Business logic before and after each write, plus after-commit callbacks | [Controllers & hooks](https://simtlix.github.io/simfinity.js/guide/controllers.html) |
 | State machines | Declarative states and transitions as generated mutations | [State machines](https://simtlix.github.io/simfinity.js/guide/state-machines.html) |
 | Optimistic concurrency | A managed `version` field that rejects stale writes | [Optimistic concurrency](https://simtlix.github.io/simfinity.js/guide/concurrency.html) |

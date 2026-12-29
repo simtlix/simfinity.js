@@ -1,8 +1,21 @@
+---
+title: Entity change subscriptions
+description: Subscribe to authorized creates and updates on MongoDB and PostgreSQL and keep your view current with scoped GraphQL queries.
+---
+
+<script setup>
+import reconcileUrl from '../../examples/entity-changes/reconcile.js?url&no-inline';
+import retirableUrl from '../../examples/entity-changes/retirable.js?url&no-inline';
+import hostTestsUrl from '../../examples/entity-changes/test/retirable.test.js?url&no-inline';
+</script>
+
 # Entity change subscriptions
 
 Subscribe to confirmed creates and updates on any API node. MongoDB and PostgreSQL use the same GraphQL contract. State transitions count as updates.
 
 ## Select entity fields
+
+The `'typed'` option requires [3.24.0 or later](../resources/compatibility). On 3.23.0, use [the event alone](#receive-the-event-alone).
 
 With `entityChanges: 'typed'`, a registration such as `runtime.connect(model, Serie, 'serie', 'series')` generates a `serieChanged` field. Each subscriber chooses which fields to receive.
 
@@ -62,7 +75,7 @@ type SerieChange {
 
 **The reader's usual scoped query is authoritative.** Even a single bulk write of visible rows can overflow the [256 pending candidates](#commit-boundary-cost-and-limits). Only the server sees the overflow. Both subscription modes are best effort, without replay. Applying a typed result can make a card update sooner, but patches alone can leave other cards stale indefinitely.
 
-Use the [browser example](https://github.com/simtlix/simfinity.js/blob/master/examples/entity-changes/reconcile.js) once per authenticated view. Supply your normal query with current credentials, filters, ordering, pagination and counts. Reject errors or incomplete responses. Replace the view on success, including removing rows that disappeared. Never use cached data to authorize an operation.
+Use the <a :href="reconcileUrl" download="reconcile.js">browser example (reconcile.js)</a> once per authenticated view. Supply your normal query with current credentials, filters, ordering, pagination and counts. Reject errors or incomplete responses. Replace the view on success, including removing rows that disappeared. Never use cached data to authorize an operation.
 
 ```javascript
 import { reconcile } from './reconcile.js';
@@ -80,9 +93,16 @@ function onDelivery({ data, errors }) {
 }
 ```
 
-Only patch when the selected fields suffice for the displayed card. For the event alone, call `view.invalidate()` without patching. The example starts a read immediately and groups hints into one requery after 250 ms of quiet. Continuous hints trigger a read within one second of the first hint. If a read is in flight, any number of hints schedule one follow-up when it finishes. Give each request a timeout and handle failures.
+Only patch when the selected fields suffice for the displayed card. For the event alone, call `view.invalidate()` without patching. The example starts a read immediately. It groups hints even during a read. A batch requests a refresh after 250 ms of quiet or one second from its first hint, whichever comes first.
 
-Call `view.refresh()` when the subscription opens and after **every** reconnect, including after clean completion. The example also refreshes on focus and every 30 seconds. Choose an interval appropriate for your UI. A disconnect, delete or loss of visibility may leave no hint at all. Browser throttling and slow or failed queries can delay recovery.
+Only one query runs at a time. After it settles, the example pauses for 250 ms on success or one second on failure. Any refresh requests due during the read or pause share one follow-up. A slow read can delay the next start beyond the one-second batching deadline. Give requests a timeout. A failure alone does not trigger a retry.
+
+Refresh on every connection and reconnection. The client event depends on the transport.
+
+- With Yoga SSE, call `view.refresh()` on the EventSource `open` event. In the tested Yoga setup the listener was already registered when the response headers arrived.
+- With graphql-ws, call `view.refresh()` on `connected`. This acknowledges the **connection**. There is no acknowledgment that an individual subscription is listening. A write after that query and before authorization and listener setup finish can be missed. A later query can narrow the gap, but a fixed delay cannot guarantee readiness.
+
+Keep the independent refresh on focus and every 30 seconds, including when the connection stays open. It recovers missed writes, deletes and loss of visibility even when no hints arrive. After a clean completion, check access before resubscribing and refreshing. Choose a refresh interval appropriate for your UI. Browser throttling and failed queries can delay recovery.
 
 On access loss or a change of identity, stop handling deliveries, call `view.stop()` and clear sensitive data immediately. This also prevents late query results from repopulating the view. Reauthenticate before starting a new view.
 
@@ -161,7 +181,7 @@ A reader in area A gets a task update only if the task's team currently belongs 
 
 **The server owns the subscription lifetime.** The context passed to `subscribe` persists. Captured claims do not refresh automatically. Close affected iterators on every node when access expires, the user or permissions change, the active schema is replaced, or the client disconnects. Cancel even when `next()` is pending. Authenticate again before accepting a replacement subscription.
 
-Closing the source removes its listener, but GraphQL may still be resolving a relation. With graphql-ws, a pending result can arrive even after `await stream.return()`. Wrap the **final GraphQL result iterator** before giving it to the transport. Copy [retirable.js](https://github.com/simtlix/simfinity.js/blob/master/examples/entity-changes/retirable.js) into the host. It marks the operation closed synchronously, discards results and rejections still pending in `next()`, and closes the source once.
+Closing the source removes its listener, but GraphQL may still be resolving a relation. With graphql-ws, a pending result can arrive even after `await stream.return()`. Wrap the **final GraphQL result iterator** before giving it to the transport. Copy <a :href="retirableUrl" download="retirable.js">retirable.js</a> into the host. It marks the operation closed synchronously, discards results and rejections still pending in `next()`, and closes the source once.
 
 ```javascript
 import { retirable } from './retirable.js';
@@ -172,10 +192,10 @@ const operation = retirable(stream);
 await operation.return();
 ```
 
-In graphql-ws, return that wrapper from `onOperation`. For Yoga SSE, install it through `onSubscribeResult`. The host's `hold` function must register the wrapper for the authenticated operation, return it and remove the handle on completion. The [loopback tests](https://github.com/simtlix/simfinity.js/blob/master/examples/entity-changes/test/retirable.test.js) exercise both hooks.
+In graphql-ws 6, return that wrapper from `onOperation`. For Yoga SSE, install it through `onSubscribeResult`. The host's `hold` function must register the wrapper for the authenticated operation, return it and remove the handle on completion. The <a :href="hostTestsUrl" download="retirable.test.js">loopback tests</a> in `examples/entity-changes/test/` exercise both hooks.
 
 ```javascript
-// graphql-ws server option
+// graphql-ws 6 server option. Version 5 passes (ctx, message, args, result).
 function onOperation(ctx, id, payload, args, result) {
   if (result[Symbol.asyncIterator]) return hold(args.contextValue, retirable(result));
 }

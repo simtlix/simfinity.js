@@ -3,10 +3,11 @@
 // normal list query and reject failed or incomplete reads.
 export const reconcile = ({ query, replace, onError }) => {
   let stopped = false;
-  let reading = false;
+  let busy = false;
   let trailing = false;
   let quiet;
   let deadline;
+  let resume;
 
   const cancelBatch = () => {
     clearTimeout(quiet);
@@ -16,23 +17,26 @@ export const reconcile = ({ query, replace, onError }) => {
   const refresh = async () => {
     if (stopped) return;
     cancelBatch();
-    if (reading) {
+    if (busy) {
       trailing = true;
       return;
     }
-    reading = true;
+    busy = true;
+    trailing = false;
+    let pause = 250;
     try {
-      do {
-        trailing = false;
-        try {
-          const rows = await query();
-          if (!stopped) replace(rows);
-        } catch (error) {
-          if (!stopped) onError(error);
-        }
-      } while (trailing && !stopped);
+      const rows = await query();
+      if (!stopped) replace(rows);
+    } catch (error) {
+      pause = 1000;
+      if (!stopped) onError(error);
     } finally {
-      reading = false;
+      // Even a read slower than the batch deadline gets a break. A failure
+      // alone never requests a retry.
+      if (!stopped) resume = setTimeout(() => {
+        busy = false;
+        if (trailing) refresh();
+      }, pause);
     }
   };
 
@@ -42,11 +46,8 @@ export const reconcile = ({ query, replace, onError }) => {
   return {
     refresh,
     invalidate() {
-      if (stopped) return;
-      if (reading) {
-        trailing = true;
-        return;
-      }
+      // Batch hints even during a read. Once due, one refresh covers all of them.
+      if (stopped || trailing) return;
       clearTimeout(quiet);
       quiet = setTimeout(refresh, 250);
       deadline ??= setTimeout(refresh, 1000);
@@ -54,6 +55,7 @@ export const reconcile = ({ query, replace, onError }) => {
     stop() {
       stopped = true;
       cancelBatch();
+      clearTimeout(resume);
       clearInterval(timer);
       window.removeEventListener('focus', refresh);
     },

@@ -15,7 +15,7 @@ describe('scoped view reconciliation example', () => {
     const replace = vi.fn();
     const onError = vi.fn();
     const view = reconcile({ query, replace, onError });
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(250);
     expect(replace).toHaveBeenCalledWith(['current']);
     query.mockClear();
     replace.mockClear();
@@ -40,7 +40,44 @@ describe('scoped view reconciliation example', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('runs one trailing query when a batch arrives during a slow read', async () => {
+  it.each([
+    [120, false], [120, true], [1300, false], [1300, true],
+  ])('spaces query starts during continuous hints (latency %i ms, rejecting %s)', async (latency, reject) => {
+    const { view, query, replace, onError } = await setup();
+    const starts = [];
+    let revision = 0;
+    query.mockImplementation(async () => {
+      starts.push(Date.now());
+      const atStart = revision;
+      await new Promise(resolve => setTimeout(resolve, latency));
+      if (reject) throw new Error('unavailable');
+      return [atStart];
+    });
+    for (let i = 0; i < 200; i++) {
+      revision++;
+      view.invalidate();
+      await vi.advanceTimersByTimeAsync(50);
+    }
+    expect(starts.length).toBeLessThanOrEqual(10);
+    expect(starts.length).toBeGreaterThanOrEqual(latency < 1000 ? 8 : 4);
+    for (let i = 1; i < starts.length; i++) {
+      expect(starts[i] - starts[i - 1]).toBeGreaterThanOrEqual(Math.max(1000, latency + (reject ? 1000 : 250)));
+    }
+    expect(onError.mock.calls.length > 0).toBe(reject);
+
+    // A successful final read must also cover hints that arrived during the last failed read.
+    query.mockImplementation(async () => [revision]);
+    revision++;
+    view.invalidate();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(replace).toHaveBeenLastCalledWith([201]);
+    const count = query.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(query).toHaveBeenCalledTimes(count);
+    view.stop();
+  });
+
+  it.each([false, true])('retains a final batch during a slow read (rejecting %s)', async reject => {
     const { view, query, replace } = await setup();
     const pending = Promise.withResolvers();
     query.mockReturnValueOnce(pending.promise);
@@ -49,10 +86,27 @@ describe('scoped view reconciliation example', () => {
     view.invalidate();
     await vi.advanceTimersByTimeAsync(2000);
     expect(query).toHaveBeenCalledTimes(1);
-    pending.resolve(['older']);
-    await vi.advanceTimersByTimeAsync(0);
+    if (reject) pending.reject(new Error('unavailable'));
+    else pending.resolve(['older']);
+    await vi.advanceTimersByTimeAsync(reject ? 999 : 249);
+    expect(query).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
     expect(query).toHaveBeenCalledTimes(2);
     expect(replace).toHaveBeenLastCalledWith(['current']);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(query).toHaveBeenCalledTimes(2);
+    view.stop();
+  });
+
+  it('waits for the independent timer if a failed read loses the last hint', async () => {
+    const { query, replace, view } = await setup();
+    query.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(['changed without a hint']);
+    view.refresh();
+    await vi.advanceTimersByTimeAsync(29000);
+    expect(query).toHaveBeenCalledOnce();
+    expect(replace).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(replace).toHaveBeenCalledWith(['changed without a hint']);
     view.stop();
   });
 
@@ -64,7 +118,9 @@ describe('scoped view reconciliation example', () => {
     expect(onError).toHaveBeenCalledOnce();
     expect(replace).not.toHaveBeenCalled();
     focus.dispatchEvent(new Event('focus'));
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(query).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
     expect(replace).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(30000);
     expect(replace).toHaveBeenCalledTimes(2);
