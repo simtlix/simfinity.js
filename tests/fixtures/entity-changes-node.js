@@ -43,13 +43,14 @@ const createNode = async (dbName, broker, sql) => {
   runtime.connect(model, Item, 'item', 'items');
   const read = auth.requireRole(['reader', 'admin']);
   const policy = auth.createAuthPlugin({
-    Subscription: { entityChanged: auth.requireAuth() },
+    Subscription: { entityChanged: auth.requireAuth(), itemChanged: auth.requireRole('reader') },
+    ItemChange: { '*': auth.allow() },
     Mutation: { '*': auth.requireRole('writer') },
     RootQueryType: { items: read },
     Item: { id: auth.requireAuth(), title: read },
   });
   const build = (mutations) => {
-    const result = runtime.createSchema(undefined, mutations, undefined, { entityChanges: true });
+    const result = runtime.createSchema(undefined, mutations, undefined, { entityChanges: 'typed' });
     policy.onSchemaChange({ schema: result });
     return result;
   };
@@ -65,9 +66,9 @@ const createNode = async (dbName, broker, sql) => {
     return { listeners: broker.listeners(), errors };
   };
   return {
-    async open() {
+    async open(source = 'subscription { entityChanged(entityType: "Item") }') {
       const result = await subscribe({
-        schema, document: parse('subscription { entityChanged(entityType: "Item") }'), contextValue: { user },
+        schema, document: parse(source), contextValue: { user },
       });
       if (result.errors) return result.errors.map((error) => error.message);
       stream = result;

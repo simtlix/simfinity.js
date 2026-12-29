@@ -7,7 +7,7 @@ import {
   transactionOperationsExceededError,
 } from './mutation-limits.js';
 import { changeProbe, createEntityChanges } from './entity-changes.js';
-import { registerChangeField } from './auth/entity-changes.js';
+import { registerChangeFields } from './auth/entity-changes.js';
 import { createAfterCommit } from './after-commit.js';
 import {
   GraphQLObjectType, GraphQLString, GraphQLID, GraphQLSchema, GraphQLList,
@@ -299,18 +299,18 @@ const GraphQLJSON = new GraphQLScalarType({
   },
 });
 
-// The type called `name` that a schema built from these roots would contain, other than through
+// The types a schema built from these roots would contain, other than through
 // `skip`, following the references GraphQLSchema collects: fields, arguments, interfaces, union
 // members and input fields. With `inputFields` false, input objects are matched by their own name
 // only, and their fields are never read.
-const findSchemaType = (roots, name, skip, { inputFields = true } = {}) => {
+function* reachableSchemaTypes(roots, skip, { inputFields = true } = {}) {
   const visited = new Set();
   const pending = [...roots];
   while (pending.length) {
     const type = getNamedType(pending.pop());
     if (!type || type === skip || visited.has(type)) continue;
     visited.add(type);
-    if (type.name === name) return type;
+    yield type;
     if (type instanceof GraphQLUnionType) pending.push(...type.getTypes());
     if (type instanceof GraphQLObjectType || type instanceof GraphQLInterfaceType) {
       pending.push(...type.getInterfaces());
@@ -321,6 +321,12 @@ const findSchemaType = (roots, name, skip, { inputFields = true } = {}) => {
     if (inputFields && type instanceof GraphQLInputObjectType) {
       for (const field of Object.values(type.getFields())) pending.push(field.type);
     }
+  }
+}
+
+const findSchemaType = (roots, name, skip, options) => {
+  for (const type of reachableSchemaTypes(roots, skip, options)) {
+    if (type.name === name) return type;
   }
   return null;
 };
@@ -3616,7 +3622,7 @@ const buildRootQuery = (name, includedTypes, aggregationResultType = QLTypeAggre
             const params = await prepareRead(type, args, context, 'find');
             const probe = changeProbe(info);
             if (probe) {
-              return probe(params.args, requiredId => adapter.find(type.model, type.gqltype,
+              return probe.list(params.args, requiredId => adapter.find(type.model, type.gqltype,
                 params.args, null, { requiredId, context }));
             }
             return readList(type, params, parent, info, context);
@@ -3702,7 +3708,11 @@ const assertEmbeddedValueRelations = () => {
 // returns their declared `id` member.
 const installIdResolver = (gqltype) => {
   const idField = gqltype.getFields().id;
-  if (idField && !idField.resolve) idField.resolve = markGenerated((parent) => parent._id ?? parent.id);
+  if (idField && !idField.resolve) idField.resolve = markGenerated((parent, args, context, info) => {
+    // Only the private list probe can capture the row actually presented to GraphQL.
+    changeProbe(info)?.capture(parent);
+    return parent._id ?? parent.id;
+  });
 };
 
 // A rendered embedded value that may hold no data: a plain object, or a hydrated record, which
@@ -4179,7 +4189,9 @@ const readSchemaOptions = (options, includedMutationTypes, includedCustomMutatio
     throw invalidSchemaOptions(`has an unknown option ${String(unknown)}`);
   }
   const { includedCustomQueries, entityChanges = false } = options;
-  if (typeof entityChanges !== 'boolean') throw invalidSchemaOptions('entityChanges must be a boolean');
+  if (typeof entityChanges !== 'boolean' && entityChanges !== 'typed') {
+    throw invalidSchemaOptions('entityChanges must be a boolean or "typed"');
+  }
   if (entityChanges && !shared.entityChanges.configured()) {
     throw invalidSchemaOptions('entityChanges requires configureEntityChanges()');
   }
@@ -4586,12 +4598,33 @@ const buildTransaction = ({ name, types }, query, mutation, shadowedRoots) => {
   return { field, state };
 };
 
-// Use the completed roots so even types reachable only through input fields keep their names.
-const subscriptionRootName = (roots) => {
-  if (!findSchemaType(roots, 'Subscription')) return 'Subscription';
-  let name = 'RootSubscriptionType';
-  for (let n = 2; findSchemaType(roots, name); n += 1) name = `RootSubscriptionType${n}`;
-  return name;
+const typedChangeFields = (includedQueryTypes) => {
+  const fields = new Map();
+  const names = new Set();
+  for (const { gqltype, simpleEntityEndpointName: endpoint } of Object.values(typesDict.types)) {
+    if (!endpoint || shouldNotBeIncludedInSchema(includedQueryTypes, gqltype)) continue;
+    const name = endpoint === 'entity' ? 'entityChanged2' : `${endpoint}Changed`;
+    if (names.has(name)) throw invalidSchemaOptions(`duplicate subscription field ${name}`);
+    fields.set(gqltype, name);
+    names.add(name);
+  }
+  return fields;
+};
+
+// Walk both completed roots once so even types reachable only through inputs keep their names.
+const buildSubscription = (query, mutation, fields) => {
+  const taken = new Set();
+  for (const type of reachableSchemaTypes([query, mutation])) taken.add(type.name);
+  const available = (base) => {
+    let name = base;
+    for (let n = 2; taken.has(name); n += 1) name = `${base}${n}`;
+    taken.add(name);
+    return name;
+  };
+  const root = taken.has('Subscription') ? available('RootSubscriptionType') : 'Subscription';
+  return shared.entityChanges.build(query, hasApplicationResolver, root, fields && (type => ({
+    field: fields.get(type), name: available(`${type.name}Change`),
+  })));
 };
 
 const createSchema = (includedQueryTypes, includedMutationTypes, includedCustomMutations, options) => {
@@ -4601,6 +4634,7 @@ const createSchema = (includedQueryTypes, includedMutationTypes, includedCustomM
     includedCustomMutations);
   assertQueryNamesAvailable(includedQueryTypes, includedCustomQueries);
   assertViewsAvailable(includedQueryTypes, includedCustomQueries);
+  const changeFields = entityChanges === 'typed' && typedChangeFields(includedQueryTypes);
   Object.values(typesDict.types).forEach(({ gqltype }) => validateScope(gqltype));
   const schemaTypes = collectSchemaOutputTypes();
   schemaTypes.forEach(assertNotBoundElsewhere);
@@ -4690,10 +4724,9 @@ const createSchema = (includedQueryTypes, includedMutationTypes, includedCustomM
   const built = transaction && buildTransaction(transaction, query, mutation, shadowedRoots);
   if (built) mutation = withTransactionField(mutation, transaction.name, built.field);
 
-  const subscription = entityChanges && shared.entityChanges.build(query, hasApplicationResolver,
-    subscriptionRootName([query, mutation]));
+  const subscription = entityChanges && buildSubscription(query, mutation, changeFields);
   const schema = constructSchema(query, mutation, reserveVersionNames, subscription);
-  if (subscription) registerChangeField(schema);
+  if (subscription) registerChangeFields(schema);
   if (built) recordTransactionState(built.field, built.state);
   captureSchemaRegistrations(schema, Object.values(typesDict.types).map((entry) => ({
     gqltype: entry.gqltype, endpoint: entry.endpoint,

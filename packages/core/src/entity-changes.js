@@ -90,9 +90,10 @@ const listDocuments = (query, hasResolver) => {
     const id = type.getFields().id;
     if (type.name !== marker.typeName || getNullableType(id?.type) !== GraphQLID || hasResolver(type, 'id')
       || id.extensions?.queryable === false) continue;
-    lists.set(type.name, parse(`query Visible {
+    const document = parse(`query Visible {
       rows: ${field.name}(sort:{terms:[{field:"id",order:ASC}]}, pagination:{page:1,size:1}) { id }
-    }`));
+    }`);
+    lists.set(type.name, { type, document });
   }
   return lists;
 };
@@ -102,15 +103,19 @@ const listDocuments = (query, hasResolver) => {
 const probes = new WeakMap();
 export const changeProbe = info => probes.get(info?.operation);
 
-const checkList = async (schema, document, contextValue, candidate) => {
+const checkList = async (schema, document, contextValue, candidate, typed) => {
   const operation = { ...document.definitions[0] };
   let checked = false;
-  probes.set(operation, (args, find) => {
-    const { pagination, sort } = args;
-    if (pagination?.page !== 1 || pagination.size !== 1 || pagination.count
-      || sort?.terms?.length !== 1 || sort.terms[0]?.field !== 'id' || sort.terms[0].order !== 'ASC') deny();
-    checked = true;
-    return candidate ? find(candidate.id) : [];
+  let row;
+  probes.set(operation, {
+    list(args, find) {
+      const { pagination, sort } = args;
+      if (pagination?.page !== 1 || pagination.size !== 1 || pagination.count
+        || sort?.terms?.length !== 1 || sort.terms[0]?.field !== 'id' || sort.terms[0].order !== 'ASC') deny();
+      checked = true;
+      return candidate ? find(candidate.id) : [];
+    },
+    capture(parent) { if (typed) row = parent; },
   });
   let result;
   try {
@@ -120,8 +125,17 @@ const checkList = async (schema, document, contextValue, candidate) => {
   }
   const rows = result.data?.rows;
   if (!checked || result.errors || !Array.isArray(rows)) deny();
-  if (!candidate) return true;
-  return rows.length === 1 && rows[0]?.id === candidate.id;
+  if (!candidate || rows.length !== 1 || rows[0]?.id !== candidate.id) return null;
+  if (!typed) return candidate.kind;
+  // The ordinary ID resolver must have observed the authorized row. Never
+  // fall back to an object from before list middleware or another read.
+  if (!row) {
+    throw new SimfinityError(
+      'The generated ID resolver did not capture the row. Forward all four resolver arguments, including info.',
+      'ENTITY_CHANGE_ID_RESOLVER', 500,
+    );
+  }
+  return { event: candidate.kind, entity: row };
 };
 
 // Only unverified candidates are buffered. Never close the stream or disclose a denial
@@ -163,9 +177,9 @@ const listen = async (config, channel, read, source) => {
       const [key, candidate] = buffer.entries().next().value;
       buffer.delete(key);
       try {
-        const visible = await read(candidate);
+        const value = await read(candidate);
         if (renewal) await renewal;
-        if (waiting && visible) finish({ done: false, value: { [source]: candidate.kind } });
+        if (waiting && value) finish({ done: false, value: { [source]: value } });
       } catch (error) {
         config.report(error, 'delivery');
       }
@@ -228,46 +242,60 @@ const listen = async (config, channel, read, source) => {
   };
 };
 
-const subscription = (config, lists, name) => {
+const changeField = (config, lists, output, fixedType) => {
+  // Never allow a source event from one field to resolve another field.
   const source = Symbol('authorized change');
+  return {
+    type: new GraphQLNonNull(output),
+    args: fixedType ? {} : { entityType: { type: new GraphQLNonNull(GraphQLString) } },
+    resolve: event => event?.[source] ?? deny(),
+    async subscribe(parent, args, context, info) {
+      const entityType = fixedType ?? args.entityType;
+      const list = lists.get(entityType);
+      if (!list) deny();
+      if (isThenable(context)) {
+        discardThenable(context);
+        deny();
+      }
+      if (!context || typeof context !== 'object' || Array.isArray(context)) deny();
+      const read = async candidate => {
+        await authorizeChanges(parent, args, context, info);
+        const value = await checkList(info.schema, list.document, context, candidate, !!fixedType);
+        // The host can revoke a session or retire a schema during the lookup.
+        if (value) await authorizeChanges(parent, args, context, info);
+        return value;
+      };
+      try {
+        await read();
+        return await listen(config, route(config, entityType), read, source);
+      } catch (error) {
+        config.report(error, 'subscribe');
+        return deny();
+      }
+    },
+  };
+};
+
+const subscription = (config, lists, name, typedNames) => {
   const kind = new GraphQLEnumType({
     name: 'EntityChangeKind', values: { CREATED: {}, UPDATED: {} },
   });
-  return new GraphQLObjectType({
-    name,
-    fields: {
-      entityChanged: {
-        type: new GraphQLNonNull(kind),
-        args: { entityType: { type: new GraphQLNonNull(GraphQLString) } },
-        resolve: event => event?.[source] ?? deny(),
-        async subscribe(parent, args, context, info) {
-          const { entityType } = args;
-          const document = lists.get(entityType);
-          if (!document) deny();
-          if (isThenable(context)) {
-            discardThenable(context);
-            deny();
-          }
-          if (!context || typeof context !== 'object' || Array.isArray(context)) deny();
-          const read = async candidate => {
-            await authorizeChanges(parent, args, context, info);
-            const visible = await checkList(info.schema, document, context, candidate);
-            // The host's subscription rule may revoke a session or retire the
-            // schema while an asynchronous list lookup is outstanding.
-            if (visible && candidate) await authorizeChanges(parent, args, context, info);
-            return visible;
-          };
-          try {
-            await read();
-            return await listen(config, route(config, entityType), read, source);
-          } catch (error) {
-            config.report(error, 'subscribe');
-            return deny();
-          }
+  const fields = { entityChanged: changeField(config, lists, kind) };
+  if (typedNames) {
+    for (const { type } of lists.values()) {
+      const { field, name: payloadName } = typedNames(type);
+      if (!field) continue;
+      const payload = new GraphQLObjectType({
+        name: payloadName,
+        fields: {
+          event: { type: new GraphQLNonNull(kind) },
+          entity: { type },
         },
-      },
-    },
-  });
+      });
+      fields[field] = changeField(config, lists, payload, type.name);
+    }
+  }
+  return new GraphQLObjectType({ name, fields });
 };
 
 export const createEntityChanges = (afterCommit) => {
@@ -280,6 +308,6 @@ export const createEntityChanges = (afterCommit) => {
       afterCommit.setPublisher(publisher(next), next.report);
       config = next;
     },
-    build: (query, hasResolver, name) => subscription(config, listDocuments(query, hasResolver), name),
+    build: (query, hasResolver, name, typedNames) => subscription(config, listDocuments(query, hasResolver), name, typedNames),
   };
 };

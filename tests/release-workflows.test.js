@@ -393,6 +393,7 @@ describe('database integration for entity changes (#245)', () => {
     expect(commands(step.run)).toEqual([
       'unset SIMFINITY_POSTGRES_URI',
       'npm ci --prefix examples/entity-changes',
+      'npm test --prefix examples/entity-changes',
       'npm test -- tests/integration/entity-changes-fanout.test.js -t NATS --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/nats.json"',
       'jq -e \'.numPassedTests > 0\' "$RUNNER_TEMP/nats.json"',
     ]);

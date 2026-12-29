@@ -11,6 +11,12 @@ import library from '../../package.json';
 
 This documentation covers Simfinity.js **{{ library.version }}**, for **MongoDB and PostgreSQL**. All seven packages, including the JavaScript client, are versioned together (see the [client guide](../guide/client)).
 
+## Unreleased typed subscriptions
+
+The planned minimum version for `entityChanges: 'typed'` is **3.24.0** ([#250](https://github.com/simtlix/simfinity.js/pull/250)). This feature is unreleased. **No published version through 3.23.0 accepts this value.** Version 3.23.0 requires a boolean and rejects the string with `INVALID_SCHEMA_OPTIONS`. Keep `true` for the original event alone. Omitting the option or using `false` keeps subscriptions disabled.
+
+Upgrade the server packages together on all nodes before routing typed clients to them. Typed mode preserves `entityChanged` and adds a field per eligible entity. Review each subscription root grant, the generated result's `event` and nullable `entity`, list access, readable ID and selected fields. A wildcard rule based on `args.entityType` alone can allow unintended typed subscriptions because those fields take no arguments. See [configuration and permissions](../guide/entity-changes#configure-the-runtime). Regenerate client types from the enabled schema and [refresh the scoped view](../guide/entity-changes#keep-the-view-current) independently of deliveries.
+
 ## Upgrade to 3.23.0
 
 Version 3.23.0 adds opt-in [entity change subscriptions](../guide/entity-changes) for MongoDB and PostgreSQL ([#245](https://github.com/simtlix/simfinity.js/issues/245)). Upgrade the Simfinity packages together. Existing schemas keep their behavior without configuration. No database migration or broker library is required by the runtime.

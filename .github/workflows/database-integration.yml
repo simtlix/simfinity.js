@@ -93,7 +93,7 @@ jobs:
           SIMFINITY_STANDALONE_MONGODB_URI: mongodb://127.0.0.1:27018/simfinity_standalone_${{ matrix.database }}
           SIMFINITY_TEST_MONGODB_URI: mongodb://127.0.0.1:27017/simfinity_upstream_${{ matrix.database }}?replicaSet=rs0&directConnection=true
           SIMFINITY_POSTGRES_URI: postgresql://postgres:simfinity@127.0.0.1:5432/simfinity_test
-      - name: Run MongoDB and NATS fanout without a PostgreSQL URI
+      - name: Test subscription hosts and MongoDB with NATS without a PostgreSQL URI
         if: matrix.nats != ''
         env:
           SIMFINITY_MONGODB_URI: mongodb://127.0.0.1:27017/simfinity_nats?replicaSet=rs0&directConnection=true
@@ -101,6 +101,7 @@ jobs:
         run: |
           unset SIMFINITY_POSTGRES_URI
           npm ci --prefix examples/entity-changes
+          npm test --prefix examples/entity-changes
           npm test -- tests/integration/entity-changes-fanout.test.js -t NATS --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/nats.json"
           # Vitest exits successfully when every matching test is skipped.
           jq -e '.numPassedTests > 0' "$RUNNER_TEMP/nats.json"

@@ -38,6 +38,13 @@ describe.each([
     const a = startApi(broker, dbName, engine);
     const b = startApi(broker, dbName, engine);
     const event = (kind) => ({ done: false, value: { data: { entityChanged: kind } } });
+    const typed = 'subscription { itemChanged { event entity { id title } } }';
+    const bothForms = async (kind, id, title) => {
+      const itemChanged = { event: kind, entity: { id, title } };
+      expect(await Promise.all([a('next'), b('next')])).toEqual([
+        event(kind), { done: false, value: { data: { itemChanged } } },
+      ]);
+    };
     const add = (tenant, area, title) => a('write', `mutation {
       additem(input: { tenant: "${tenant}", area: "${area}", title: "${title}" }) { id }
     }`);
@@ -70,10 +77,18 @@ describe.each([
       expect(await b('read', '{ items { title } }')).toEqual({ data: { items: [{ title: 'changed' }] } });
       expect((await b('read', '{ items { tenant } }')).errors).toHaveLength(1);
 
+      // A keeps the original signal while B selects fields from the authorized row.
+      expect(await b('cancel')).toEqual(idle);
+      expect(await b('open', typed)).toEqual([]);
+      await edit(hidden.id, 'private update');
+      await add('beta', 'public', 'other tenant');
+      await edit(id, 'visible update');
+      await bothForms('UPDATED', id, 'visible update');
+
       // Both scoped readers see the replacement as the next event after the deletion.
       await remove(id);
       const { additem: disposable } = await add('alpha', 'public', 'replacement');
-      await both('CREATED');
+      await bothForms('CREATED', disposable.id, 'replacement');
       expect(await b('read', '{ items { title } }')).toEqual({ data: { items: [{ title: 'replacement' }] } });
 
       // A scoped reader and an unrestricted admin also see only the subsequent create.
@@ -119,6 +134,7 @@ describe.each([
       await change({ role: 'revoked' });
       await edit(hidden.id, 'revoked');
       expect(await b('open')).toHaveLength(1);
+      expect(await b('open', typed)).toHaveLength(1);
       expect(await b('listeners')).toBe(0);
 
       await change({ role: 'reader' });
@@ -138,6 +154,11 @@ describe.each([
       expect(await b('open')).toEqual([]);
       await edit(beta.id, 'visible after replacement');
       expect(await b('next')).toEqual(event('UPDATED'));
+      // List access and permission to open the legacy signal grant no typed root access.
+      await change({ role: 'admin' });
+      expect(await b('open', typed)).toHaveLength(1);
+      expect(await b('listeners')).toBe(0);
+      expect(await b('open')).toEqual([]);
       expect((await b('cancel')).listeners).toBe(0);
     } finally {
       await Promise.all([a.close(true), b.close()]);

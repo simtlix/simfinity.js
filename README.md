@@ -46,7 +46,7 @@ For builds and hosting, see the [website maintainer guide](docs/.vitepress/READM
   - [Embedded vs Referenced Relationships](#embedded-vs-referenced-relationships)
   - [Querying Relationships](#querying-relationships)
 - [Validations](#-validations)
-  - [Field-Level Validations](#field-level-validations)
+  - [Field-Level Validations](#field-level-validations-manual)
   - [Type-Level Validations](#type-level-validations)
   - [Custom Validated Scalar Types](#custom-validated-scalar-types)
   - [Custom Error Classes](#custom-error-classes)
@@ -64,7 +64,7 @@ For builds and hosting, see the [website maintainer guide](docs/.vitepress/READM
   - [Scope for Get By ID Operations](#scope-for-get-by-id-operations)
   - [Scope Function Parameters](#scope-function-parameters)
 - [Authorization](#-authorization)
-  - [Quick Start](#quick-start-1)
+  - [Quick Start](#quick-start)
   - [Permission Schema](#permission-schema)
   - [Rule Helpers](#rule-helpers)
   - [Policy Expressions (JSON AST)](#policy-expressions-json-ast)
@@ -1688,16 +1688,24 @@ Lifecycle writes in registered mutations or SQL's `withTransaction()` join the o
 
 On MongoDB and PostgreSQL, configure an application-owned fanout transport once per runtime. The existing after-commit callbacks publish best-effort notifications for confirmed creates and updates, including nested operations. Enable the generated subscription on the schemas that serve clients.
 
+Use `entityChanges: true` on 3.23.0. The `'typed'` example requires [3.24.0 or later](docs/resources/compatibility.md).
+
 ```javascript
 simfinity.configureEntityChanges({ namespace, revision, transport, onError });
-const schema = simfinity.createSchema(null, null, null, { entityChanges: true });
+const schema = simfinity.createSchema(null, null, null, { entityChanges: 'typed' });
 ```
 
 ```graphql
-subscription { entityChanged(entityType: "Serie") }
+subscription { serieChanged { event entity { id name } } }
 ```
 
-The result is `CREATED` or `UPDATED`. State transitions count as updates. The generated list applies its read permissions and `scope.find` to the candidate ID using the subscription context. [Physical deletes produce no event](docs/guide/entity-changes.md#why-deletes-have-no-event) because the committed row is gone and the list can no longer verify visibility. Close affected streams on permission or schema changes. Refetch on each signal, reconnect and an independent schedule to cover deletions and lost visibility. See the [contract and configuration](docs/guide/entity-changes.md) and [two-process Core NATS and PostgreSQL adapters](examples/entity-changes/README.md). MongoDB with NATS runs without PostgreSQL.
+With `entityChanges: 'typed'`, the singular endpoint `serie` gets a `serieChanged` field. Select the fields you need on `entity`, including relations. The event is `CREATED` or `UPDATED`. State transitions count as updates. Grant the subscription root, the generated `SerieChange` fields and the selected entity fields through the auth plugin. The generated list applies its read permissions and `scope.find` to the candidate ID using the subscription context. [Physical deletes produce no event](docs/guide/entity-changes.md#why-deletes-have-no-event) because the committed row is gone and the list can no longer verify visibility. On permission or schema changes, [retire affected operations](docs/guide/entity-changes.md#revocation-and-schema-changes) and discard pending results.
+
+**Use your scoped query as the source of truth.** A bulk write of visible rows can exceed the 256 pending candidates per subscriber. Clients receive no overflow signal. Patching a card from an authorized selection is optional. Always requery once after a burst and replace the displayed results. Group hints even during a read. The example makes a refresh due within one second of the first hint. If busy, it runs one follow-up after the current read and a short pause. Refresh on connection, reconnect, focus and a timer even if every hint was lost. A WebSocket connection can be ready before its subscription starts listening. See the [browser example](examples/entity-changes/reconcile.js).
+
+A denied non-null field can yield `entity: null` plus errors while preserving `event`. Skip that patch and refresh. Before enabling typed mode, check each field's subscription grant. A rule based on `args.entityType` alone can miss typed fields because they take no arguments.
+
+The original `entityChanges: true` mode exposes only `entityChanged(entityType: "Serie")`, which returns the event alone. Typed mode also keeps this field. See the [contract and configuration](docs/guide/entity-changes.md) and [two-process Core NATS and PostgreSQL adapters](examples/entity-changes/README.md). MongoDB with NATS runs without PostgreSQL.
 
 ### Using Context in Controllers
 
@@ -4726,7 +4734,7 @@ Creates the final GraphQL schema with all connected types.
 - `includedQueryTypes` (array, optional): Limit query types to include
 - `includedMutationTypes` (array, optional): Limit mutation types to include  
 - `includedCustomMutations` (array, optional): Limit custom mutations to include
-- `options` (object, optional): `{ includedCustomQueries, transaction, entityChanges }`. Set `entityChanges: true` to expose [entity change subscriptions](#entity-change-subscriptions) on a configured runtime. `includedCustomQueries` lists the registered custom query names to include: omitted or `null` includes all, `[]` includes none, and unregistered names are ignored. Since 3.16.0, `transaction: { name?, types }` adds the [transaction mutation](#transaction-mutation) over the generated mutations of `types`, and requires the adapter to implement `assertTransactionModels` (`TRANSACTION_UNSUPPORTED` otherwise). A value that is not a plain object, such as an array, and any other key throw `INVALID_SCHEMA_OPTIONS` (500); an invalid `transaction` option throws it too: its shape, `name` and `types`, a `name` that collides with a registered mutation or with a root name the included types can generate, and the lack of an included endpoint type fail before any model is prepared, and only a collision with the built schema (the name against the roots actually built, or a derived type name that is already taken) and the lack of any operation left in it fail once the models are prepared
+- `options` (object, optional): `{ includedCustomQueries, transaction, entityChanges }`. Set `entityChanges` to `true` for the event alone or `'typed'` (requires 3.24.0 or later) to also enable [entity field selection](#entity-change-subscriptions) on a configured runtime. `includedCustomQueries` lists the registered custom query names to include: omitted or `null` includes all, `[]` includes none, and unregistered names are ignored. Since 3.16.0, `transaction: { name?, types }` adds the [transaction mutation](#transaction-mutation) over the generated mutations of `types`, and requires the adapter to implement `assertTransactionModels` (`TRANSACTION_UNSUPPORTED` otherwise). A value that is not a plain object, such as an array, and any other key throw `INVALID_SCHEMA_OPTIONS` (500); an invalid `transaction` option throws it too: its shape, `name` and `types`, a `name` that collides with a registered mutation or with a root name the included types can generate, and the lack of an included endpoint type fail before any model is prepared, and only a collision with the built schema (the name against the roots actually built, or a derived type name that is already taken) and the lack of any operation left in it fail once the models are prepared
 
 **Returns:**
 - `GraphQLSchema`: The complete GraphQL schema

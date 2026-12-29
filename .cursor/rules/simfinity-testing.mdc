@@ -145,7 +145,16 @@ These checks mutate data. Use the isolated example Compose projects or a disposa
 
 `tests/entity-changes.test.js` exercises native GraphQL subscriptions and schema identity, authorization, rejection of unsupported signals and cancellation. The after-commit suites verify that direct and nested deletes retain their controller callbacks and never publish. With disposable PostgreSQL and replica-set MongoDB URIs, `tests/integration/entity-changes-scale.test.js` checks candidate reads on 5,000 rows, relation scopes, permission revocation and rollback. The suite `tests/integration/entity-changes-fanout.test.js` exercises two API processes.
 
-For MongoDB and Core NATS, install the private example dependencies using `npm ci --prefix examples/entity-changes`. Set `SIMFINITY_NATS_URL` and the replica-set `SIMFINITY_MONGODB_URI`, unset `SIMFINITY_POSTGRES_URI` and run `npm test -- tests/integration/entity-changes-fanout.test.js -t NATS`. Database CI runs this separately on one matrix target with a real NATS service and checks the Vitest report for a passing test. Keep that check because Vitest exits successfully when every selected test is skipped.
+Root Vitest runs `tests/entity-changes-reconcile.test.js` for the browser example. Check query start times under continuous hints, slow or rejected reads, trailing refresh, recovery without hints and cleanup. With both database URIs, `tests/integration/entity-changes-bursts.test.js` verifies a scoped requery after a typed burst of 300 visible updates in one commit.
+
+Root Vitest excludes `examples/**`. After installing the workspace, run the private host tests separately. They exercise revocation during a pending relation read over loopback graphql-ws and Yoga SSE without a broker or database.
+
+```sh
+npm ci --prefix examples/entity-changes
+npm test --prefix examples/entity-changes
+```
+
+For MongoDB and Core NATS, use that same example installation. Set `SIMFINITY_NATS_URL` and the replica-set `SIMFINITY_MONGODB_URI`, unset `SIMFINITY_POSTGRES_URI` and run `npm test -- tests/integration/entity-changes-fanout.test.js -t NATS`. Database CI runs this separately on one matrix target with a real NATS service and checks the Vitest report for a passing test. Keep that check because Vitest exits successfully when every selected test is skipped.
 
 ## Committed controller callbacks
 

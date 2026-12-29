@@ -12,7 +12,7 @@ Simfinity generates GraphQL schemas, CRUD queries and mutations from `GraphQLObj
 - **Language**: JavaScript (ES modules, `"type": "module"`)
 - **Runtime**: Node.js >= 18.18.0 for consumers; Node.js 24 for development/CI
 - **GraphQL**: `graphql` ^16 (peer dependency)
-- **Databases**: MongoDB via `mongoose` ^8; PostgreSQL >=15 via `pg` ^8
+- **Databases**: MongoDB via `mongoose` `^8.24.10 || ^9.13.4` and PostgreSQL >=15 via `pg` ^8
 - **Testing**: Vitest
 - **Linting**: ESLint 9 (flat config)
 - **Server integration**: GraphQL Yoga with Envelop plugins
@@ -175,7 +175,7 @@ Protected updates/actions/deletes require their record's observed version; neste
 
 ## Entity change subscriptions
 
-`core/src/entity-changes.js` binds the injected transport once per runtime and builds the optional subscription root from the schema's actual generated lists. `auth/entity-changes.js` keeps checks on the exact original field. The source checks native permissions and `scope.find` with the original subscription context before listening and on each candidate. Routes identify only the deployment namespace, revision and type. Preserve independent revocation checks and the enum-only result. Opening and renewal run list policies without fetching rows. Use the generated scoped list with adapter `requiredId` for each create or update. Never enumerate or cache membership. Emit only `CREATED` and `UPDATED`, including transitions as updates. A delete never captures a transport ID or publishes a change. Preserve `onDeleteCommitted` for controllers. The host cancels affected iterators on identity, grant or schema changes. Publish via the existing confirmed job in `after-commit.js`. Broker I/O stays outside the transaction and transport implementations stay outside runtime packages. See [entity changes](../../docs/guide/entity-changes.md).
+`core/src/entity-changes.js` binds the injected transport once per runtime and builds the optional subscription root from the schema's actual generated lists. `auth/entity-changes.js` keeps checks on the exact original field. The source checks native permissions and `scope.find` with the original subscription context before listening and on each candidate. Routes identify only the deployment namespace, revision and type. Preserve independent revocation checks and the enum-only result of `entityChanged`. With `entityChanges: 'typed'`, the additional singular endpoint fields use the existing output type and the row observed by the private list probe's generated ID resolver. Leave field selection and authorization to GraphQL. Never put entity data on the broker. Opening and renewal run list policies without fetching rows. Use the generated scoped list with adapter `requiredId` for each create or update. Never enumerate or cache membership. Emit only `CREATED` and `UPDATED`, including transitions as updates. A delete never captures a transport ID or publishes a change. Preserve `onDeleteCommitted` for controllers. The host cancels affected iterators on identity, grant or schema changes. Publish via the existing confirmed job in `after-commit.js`. Broker I/O stays outside the transaction and transport implementations stay outside runtime packages. See [entity changes](../../docs/guide/entity-changes.md).
 
 ## Committed controller callbacks
 
