@@ -7,6 +7,7 @@ import { createTransactionCallbacks } from '@simtlix/simfinity-core/internal/tra
 import { assertEmbeddableType, createMongoModel } from './models.js';
 import { MONGO_QUERY_OPERATORS, createMongoQueries } from './queries.js';
 import { withMongoTransaction } from './transactions.js';
+import { mutationJobs } from './mutation-jobs.js';
 import { createMongoIntegrity, readVersionMiss, versionFilter, updateOptions, versionTypeName, versionedUpdate } from './integrity.js';
 import {
   castModelId, castObjectId, castPathValue, invalidId, isQueryKeyCastFailure, mapIdCastError,
@@ -510,6 +511,7 @@ export const createMongoAdapter = (options) => {
     // Relation inputs and batch keys: only an ObjectId or its hex form, never a newly minted one.
     castId: castObjectId,
     initialize: integrity.initialize,
+    mutationJobs,
     withTransaction: integrity.enabled ? integrity.withTransaction : withOwnedTransaction,
     enqueueAfterCommit: callbacks.enqueue,
     newRecord(Model, data, session) {

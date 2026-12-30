@@ -7,6 +7,7 @@ import { compileDatabaseSchema } from './schema/ddl.js';
 import { compileChildrenQuery, compileQuery } from './query/compiler.js';
 import { markCaseFoldFailure } from './query/case-fold.js';
 import { compileRecord, compileRecordBatch, MAX_RECORD_BATCH_VALUES } from './record-statements.js';
+import { compileMutationJob } from './mutation-jobs.js';
 import { castId, encodeScalar, decodeScalar, encodeParameter, isRetryableDatabaseError, normalizeDatabaseError } from './codecs.js';
 
 export const postgresPlugin = (options) => ({
@@ -44,6 +45,7 @@ export const postgresPlugin = (options) => ({
   // parent alone.
   compileChildrenQuery,
   compileRecord,
+  compileMutationJob,
   compileRecordBatch,
   maxRecordBatchValues: MAX_RECORD_BATCH_VALUES,
   values: { createId: randomUUID, castId, encodeScalar, decodeScalar, encodeEmbedded: JSON.stringify },

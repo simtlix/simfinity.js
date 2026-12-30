@@ -79,6 +79,7 @@ For builds and hosting, see the [website maintainer guide](docs/.vitepress/READM
   - [Custom Queries](#custom-queries)
   - [Named Views](#named-views)
   - [Custom Mutations](#custom-mutations)
+  - [Asynchronous mutations](#asynchronous-mutations)
   - [Transaction mutation](#transaction-mutation)
   - [Working with Existing Mongoose Models](#working-with-existing-mongoose-models)
   - [Programmatic Data Access](#programmatic-data-access)
@@ -2881,6 +2882,10 @@ Include types in the schema without generating endpoints. See the [detailed guid
 // An embedded value: other types embed it (relation.embedded: true); it gets no queries/mutations
 simfinity.addNoEndpointType(AddressType);
 ```
+
+### Asynchronous mutations
+
+In source after 3.24.0, `createSchema(null, null, null, { asyncMutations: { namespace, owner, context } })` adds typed siblings to generated mutations. For example, submit `mutation { addserieAsync(input: { name: "Pilot" }) { jobId } }` and poll `mutationJob(jobId: $id) { status total committed errorCode }`. Transactions remain atomic. The server reloads authority and executes locally. See [setup, permissions and interrupted operations](docs/guide/server-side-operations.md#asynchronous-native-mutations).
 
 ### Transaction mutation
 

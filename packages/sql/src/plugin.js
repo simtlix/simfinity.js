@@ -26,6 +26,10 @@ export const bindPlugin = (plugin) => {
     if (typeof plugin[key] !== 'function') invalid(`SQL plugin ${key} must be a function`);
     bound[key] = plugin[key];
   }
+  if (plugin.compileMutationJob !== undefined) {
+    if (typeof plugin.compileMutationJob !== 'function') invalid('SQL plugin compileMutationJob must be a function');
+    bound.compileMutationJob = plugin.compileMutationJob;
+  }
   // Optional batched children reads (findChildrenBatch). The compiler names, as its `compileQuery` property, the
   // compileQuery whose per-parent statements it reproduces, and is bound only when that is the bound compileQuery:
   // a plugin copy that overrides compileQuery, or a compiler that names none, reads each parent with compileQuery.

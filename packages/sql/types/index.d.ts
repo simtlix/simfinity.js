@@ -1,4 +1,4 @@
-import type { FieldDescription, ModelDescription, QueryFeatures, QueryPlan, Runtime } from '@simtlix/simfinity-core';
+import type { FieldDescription, ModelDescription, MutationJob, MutationJobKey, QueryFeatures, QueryPlan, Runtime } from '@simtlix/simfinity-core';
 import { auth, plugins, scalars, validators } from '@simtlix/simfinity-core';
 import type { GraphQLField, GraphQLObjectType } from 'graphql';
 
@@ -17,6 +17,8 @@ export {
 export type {
   AfterCommitErrorDetails,
   AfterCommitOptions,
+  AsyncMutationOptions,
+  MutationJobOwner,
   CommittedControllerCallbacks,
   AuthPluginOptions,
   AuthRule,
@@ -129,6 +131,8 @@ export interface RelationalTable {
   ownership?: SQLOwnership;
 }
 export interface RelationalPlan {
+  /** The runtime requested persistent job receipts before schema preparation. */
+  mutationJobs?: true;
   schema: string;
   tables: RelationalTable[];
   checkOrder: Array<{ table: string; name: string }>;
@@ -384,6 +388,16 @@ export interface SQLPlugin<
    * and return the updated row. A versioned deleteById must condition on that version and return its row.
    */
   compileRecord(description: Description, operation: SQLRecordOperation<Description['tables'][number], Id>): SQLStatement;
+  /**
+   * Optional native async mutations. Honor plan.mutationJobs in describeSchema.
+   * Get matches the full owner key and returns one job column or no rows.
+   * Replace matches the full key and expected status and returns one row on success.
+   */
+  compileMutationJob?(description: Description, operation:
+    | { kind: 'create'; job: MutationJob }
+    | { kind: 'get'; key: MutationJobKey }
+    | { kind: 'replace'; job: MutationJob; expectedStatus: MutationJob['status'] }
+  ): SQLStatement;
   /**
    * Optional, with `maxRecordBatchValues`: one statement that inserts every row of the operation. The runtime
    * sends a single row through `compileRecord` instead.

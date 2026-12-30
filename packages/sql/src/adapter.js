@@ -158,8 +158,12 @@ export const createSQLAdapter = (sourcePlugin) => {
       const model = registration.model;
       if (model && !handles.has(model.name)) throw new SimfinityError(`External Mongoose models cannot be used with ${plugin.displayName}`, 'INVALID_MODEL', 400);
     },
-    prepare(registrations, { createCollection = true } = {}) {
-      if (prepared) return;
+    prepare(registrations, { createCollection = true, mutationJobs = false } = {}) {
+      if (prepared) {
+        if (mutationJobs && !adapter.mutationJobs) throw new SimfinityError('Enable asynchronous mutations before creating the first schema', 'SCHEMA_ALREADY_CREATED', 409);
+        return;
+      }
+      if (mutationJobs && !plugin.compileMutationJob) throw new SimfinityError(`SQL plugin ${plugin.name} does not support mutation jobs`, 'UNSUPPORTED_SQL_CAPABILITY', 400);
       driver.assertConfiguration(configured);
       models = describeModels(registrations);
       for (const registration of registrations.filter((item) => item.stateMachine)) {
@@ -170,6 +174,7 @@ export const createSQLAdapter = (sourcePlugin) => {
         state.stateNames = state.enumValues.map(({ name, value }) => ({ value: String(value), name }));
       }
       const plan = planRelationalSchema(models, { schema: configured?.schema || plugin.defaultSchema, naming: plugin.naming });
+      if (mutationJobs) plan.mutationJobs = true;
       assertCapabilities(plugin, plan);
       database = plugin.describeSchema(plan, configured);
       virtualFields = locateVirtualFields(models, plan);
@@ -177,6 +182,20 @@ export const createSQLAdapter = (sourcePlugin) => {
       snapshotEntities = new Set(database.tables.filter((table) => table.ownership).map((table) => table.ownership.ownerTable));
       records = createRecordStore(models, database, query, plugin, { multiRowInserts: configured?.multiRowInserts });
       prepared = true;
+      if (mutationJobs) {
+        const executeJob = (operation, session) => query(plugin.compileMutationJob(database, operation), session);
+        adapter.mutationJobs = (list) => {
+          adapter.assertTransactionModels(list);
+          return {
+            create: safe(async (job) => { await executeJob({ kind: 'create', job }); }),
+            get: safe(async (key) => (await executeJob({ kind: 'get', key })).rows[0]?.job ?? null),
+            replace: safe(async (job, expectedStatus, session) => {
+              const { rows } = await executeJob({ kind: 'replace', job, expectedStatus }, session);
+              return rows.length === 1;
+            }),
+          };
+        };
+      }
       // Batched collection reads are opt-in: only `batchedCollections: true`, with a plugin whose compileChildrenQuery
       // is paired with its compileQuery, defines these members. Otherwise the adapter has neither, so the runtime
       // reads each collection field with findChildren, at once, as 3.6.0 did. The configuration cannot change once

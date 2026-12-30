@@ -47,6 +47,7 @@ import { UnauthenticatedError, ForbiddenError, createAuthError } from './errors.
 import { isPolicyExpression, createRuleFromExpression, evaluateExpression } from './expressions.js';
 import { collectQueryPathEntries, walkQueryPath } from '../query-plan.js';
 import { relationFieldOwners } from '../relation-owners.js';
+import { markNativeAuth } from './native.js';
 import { changeRules } from './entity-changes.js';
 import { isThenable } from './thenable.js';
 import {
@@ -584,6 +585,7 @@ export const createAuthPlugin = (permissions, options = {}) => {
     for (const { sourceRules, check } of subscriptions) sourceRules.push(check);
     processedSchemas.add(schema);
     authorizedSchemas.add(schema);
+    markNativeAuth(schema);
   };
 
   return {

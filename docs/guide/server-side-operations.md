@@ -23,6 +23,56 @@ Examples use the selected runtime from [database setup](./databases#runtime-setu
 - Since 3.16.0, a client or an agent that sends several generated writes, of several types, that must commit together: the opt-in [transaction mutation](./mutations#run-several-mutations-in-one-transaction), which server code can also execute [in-process](#execute-the-generated-schema-in-process).
 - Conditional updates, counters, upserts, leases, bulk changes and infrastructure rows without a business lifecycle: the [native model with the session](#use-the-native-model-for-atomic-operations).
 
+## Asynchronous native mutations
+
+Available in source after 3.24.0 ([#255](https://github.com/simtlix/simfinity.js/issues/255)). Use the fourth argument when building the schema at server startup. Both database facades use the same option.
+
+```js
+const schema = api.createSchema(null, null, null, {
+  transaction: { types: [Serie] },
+  asyncMutations: {
+    namespace: 'catalog-v1',
+    owner: context => ({
+      actorId: context.user.id,
+      workspaceId: context.workspace.id,
+    }),
+    context: ({ actorId, workspaceId }) => loadAuthorizedContext(actorId, workspaceId),
+    dispose: context => context.close(),
+  },
+});
+```
+
+Here `loadAuthorizedContext` is the host's identity lookup. It must check live membership, grants and account status, return a fresh context for that exact actor and workspace, and throw on denial. The optional `dispose` releases that context after execution. Derive owner IDs from authenticated server state. Use stable nonempty strings up to 128 characters for each ID and namespace. Never put a token in these fields or in a mutation input. Import the runtime at server startup outside request-local storage.
+
+Install the native [authorization plugin](./authorization) on each original schema. Grant the async root, the original mutation root, `RootQueryType.mutationJob`, `MutationJobHandle.jobId` and the allowed `MutationJob` fields. The submission checks the async root. Execution checks that root again and the original root with the fresh identity. Transactions also check each entry as usual. Rules see the operation's own coerced arguments and a single synthetic operation selecting only `__typename` during execution. Rules that require a client result selection must explicitly support this case. Keep business authorization in the actual native grants and lifecycle. Do not rely on HTTP-only checks or additional wrappers around synchronous resolvers.
+
+```graphql
+mutation Start {
+  addserieAsync(input: { name: "Pilot" }) { jobId }
+}
+query Progress($id: ID!) {
+  mutationJob(jobId: $id) {
+    jobId operation status total committed errorCode operationIndex
+  }
+}
+```
+
+Append `Async` to a generated add, update, delete, state action or transaction root, including a custom transaction name. Input arguments keep their original types. For example, `transactionAsync(operations: [{addserie: {name: "Pilot"}}]) { jobId }` submits one atomic transaction. Empty async transactions are rejected. Registered custom operations are excluded. Reserve the generated field names, `MutationJobHandle`, `MutationJobStatus` and `MutationJob`. Omitting the option leaves the schema unchanged.
+
+The status query checks the current owner. A missing job or different owner returns null. The bounded result describes the operation, total top-level steps and how many committed. A failed transaction reports one safe error code and, when available, the zero-based operation index. Other errors become `MUTATION_FAILED`. Read entities through their authorized queries. No input, document, token or raw error is persisted.
+
+| Status | What the caller knows |
+| --- | --- |
+| PENDING / RUNNING | The server accepted the request or started execution. The transaction has no visible partial commits. |
+| SUCCEEDED | The receipt and writes committed in the same transaction. Post-commit effects may still be running. |
+| FAILED | The operation failed without committing. The failure update can only replace RUNNING and cannot overwrite committed success. |
+| INTERRUPTED | The submitting process is gone before execution. Nothing started. |
+| UNKNOWN | An active operation lost its executor without a confirmed outcome. The committed count is null. Reconcile before deciding whether to submit again. |
+
+Use a single serving process per namespace. Route submissions and polling there. A different process cannot distinguish lost work from a live execution elsewhere. Only the submitting process schedules the in-memory input. Restarting never resumes or replays it. A request timeout can lose the handle even after acceptance. Use host admission limits for outstanding work and a retention policy for completed receipts. There is no durable queue or exactly-once delivery guarantee.
+
+MongoDB requires a replica set and one registered connection. Reserve `__simfinity_mutation_jobs` and precreate the collection if the service cannot create it. PostgreSQL requires the option on the first schema build. Apply the generated job table with the usual initialization or migration before serving, and include `mutationJobs: true` when exporting its DDL from registrations. The same operation still uses the existing transaction retries, hooks and best-effort subscriptions.
+
 ## Write a parent and its children together
 
 Model the children as a referenced collection. In this schema, each order line links back to its order through `order`:

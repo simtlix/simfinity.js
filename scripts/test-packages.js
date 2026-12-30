@@ -2387,7 +2387,7 @@ transport.publish('route', { kind: 'CREATED', id: '1', payload: {} });
 transport.publish('route', { kind: 'DELETED', id: '1' });
 transport.publish('route', { kind: 'CREATED', id: '1' });`;
 
-const customQueryTypes = (name, runtimeType, singleton = false) => `import type { CreateSchemaOptions } from '${name}';
+const customQueryTypes = (name, runtimeType, singleton = false) => `import type { AsyncMutationOptions, CreateSchemaOptions } from '${name}';
 import type { CreateSchemaOptions as CoreOptions } from '@simtlix/simfinity-core';
 // @ts-expect-error RegisterQueryOptions is not exported: custom queries have no options.
 import type { RegisterQueryOptions } from '${name}';
@@ -2402,7 +2402,13 @@ void api.registerQuery;
 const input = new GraphQLInputObjectType({ name: 'CustomQueryInput', fields: { text: { type: GraphQLString } } });
 type Equals<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
 const sameOptions: Equals<CreateSchemaOptions, CoreOptions> = true;
-const exactOptions: Equals<CreateSchemaOptions, { entityChanges?: boolean | 'typed'; includedCustomQueries?: string[] | null; transaction?: { name?: string; types: GraphQLObjectType[] } | null }> = true;
+const exactOptions: Equals<CreateSchemaOptions, { asyncMutations?: AsyncMutationOptions; entityChanges?: boolean | 'typed'; includedCustomQueries?: string[] | null; transaction?: { name?: string; types: GraphQLObjectType[] } | null }> = true;
+api.createSchema(null, null, null, { asyncMutations: {
+  namespace: 'catalog', owner: ctx => ({ actorId: ctx.actor, workspaceId: ctx.workspace }),
+  context: owner => ({ actor: owner.actorId, workspace: owner.workspaceId }),
+} });
+// @ts-expect-error An actor without a workspace cannot own a job.
+api.createSchema(null, null, null, { asyncMutations: { namespace: 'catalog', owner: () => ({ actorId: 'a' }), context: () => ({}) } });
 const exactCallback: Equals<Parameters<typeof register>[4], (input: any, context: any) => any> = true;
 register('withInput', '', input, GraphQLString, (args, context) => \`\${args.text}\${context.text}\`);
 register('withoutInput', '', null, GraphQLString, async () => 'value');

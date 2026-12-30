@@ -498,11 +498,43 @@ export interface MutationLimitsOptions {
   maxTransactionOperations?: number;
 }
 
+export interface MutationJobOwner {
+  actorId: string;
+  workspaceId: string;
+}
+
+export interface AsyncMutationOptions {
+  namespace: string;
+  /** Derive current identity from trusted server context or deny access. */
+  owner(context: any): MutationJobOwner | Promise<MutationJobOwner>;
+  /** Rebuild authority for this operation without retaining the submitting request. */
+  context(owner: MutationJobOwner): any;
+  dispose?(context: any): void | Promise<void>;
+}
+
+export interface MutationJobKey extends MutationJobOwner {
+  namespace: string;
+  jobId: string;
+}
+
+/** Internal receipt stored by an adapter. The public query projects only safe fields. */
+export interface MutationJob extends MutationJobKey {
+  runId: string;
+  operation: string;
+  status: 'PENDING' | 'RUNNING' | 'SUCCEEDED' | 'FAILED';
+  total: number;
+  committed: number;
+  errorCode?: string;
+  operationIndex?: number;
+}
+
 /**
  * The fourth `createSchema()` argument. Any other key, or a value that is not a plain object,
  * throws `INVALID_SCHEMA_OPTIONS` (500) before models are prepared.
  */
 export interface CreateSchemaOptions {
+  /** Explicit same-process Async siblings and scoped mutationJob query. */
+  asyncMutations?: AsyncMutationOptions;
   /** True exposes the enum signal. 'typed' also exposes per-entity selections. Requires {@link Runtime.configureEntityChanges}. */
   entityChanges?: boolean | 'typed';
   /**
@@ -800,7 +832,13 @@ export interface DatabaseAdapter<Model = any, Session = any> {
    * version field of a type that declares optimistic concurrency is injected after `prepare()`, so a
    * type here may not have it yet; `describeModels(registrations)` describes it either way.
    */
-  prepare?(registrations: RuntimeRegistration<Model, Session>[], options: { createCollection: boolean }): void;
+  prepare?(registrations: RuntimeRegistration<Model, Session>[], options: { createCollection: boolean; mutationJobs?: true }): void;
+  /** The success CAS must commit in the supplied business session. */
+  mutationJobs?(models: Model[]): {
+    create(job: MutationJob): Promise<void>;
+    get(key: MutationJobKey): Promise<MutationJob | null>;
+    replace(job: MutationJob, expectedStatus: MutationJob['status'], session?: Session): Promise<boolean>;
+  };
   /**
    * Creates the model of a registered type. Its fields include virtual fields; see `prepare()`. A type
    * that declares optimistic concurrency already has its injected version field here, which
