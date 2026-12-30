@@ -18,7 +18,7 @@
 ## Install
 
 ```sh
-npm install @simtlix/simfinity-js graphql@^16.11.0 mongoose@^9.13.4
+npm install @simtlix/simfinity-js graphql@^16.11.0 mongoose@^9.13.5
 ```
 
 | Requirement | Version |
@@ -91,6 +91,7 @@ The [MongoDB quick start](https://simtlix.github.io/simfinity.js/guide/getting-s
 | Relationships | Embedded and referenced relations with generated resolvers | [Relationships](https://simtlix.github.io/simfinity.js/guide/relationships.html) |
 | Aggregation | Group-by queries with SUM, COUNT, AVG, MIN and MAX | [Aggregation](https://simtlix.github.io/simfinity.js/reference/aggregation.html) |
 | Validation | Field and type validators, validated scalars | [Validation](https://simtlix.github.io/simfinity.js/guide/validation.html) |
+| Native mutations since 3.25.0 | Opt into `asyncMutations` for job handles or `updateMany` for a scoped scalar change in one transaction | [Job receipts](https://simtlix.github.io/simfinity.js/guide/server-side-operations.html#asynchronous-native-mutations), [set updates](https://simtlix.github.io/simfinity.js/guide/server-side-operations.html#update-a-matching-set) |
 | Entity change subscriptions | Use `configureEntityChanges` with `entityChanges: true` for signals on 3.23.0 or `'typed'` (requires 3.24.0 or later) to also select authorized fields after commit | [Entity change subscriptions](https://simtlix.github.io/simfinity.js/guide/entity-changes.html) |
 | Controllers and hooks | Business logic before and after each write, plus after-commit callbacks | [Controllers & hooks](https://simtlix.github.io/simfinity.js/guide/controllers.html) |
 | State machines | Declarative states and transitions as generated mutations | [State machines](https://simtlix.github.io/simfinity.js/guide/state-machines.html) |

@@ -224,7 +224,7 @@ See the [MCP reference](/reference/mcp) for all options, remote execution, middl
 
 ## GraphQL-only operations
 
-In source after 3.24.0, enabling [asynchronous mutations](./server-side-operations#asynchronous-native-mutations)
+Since 3.25.0, enabling [asynchronous mutations](./server-side-operations#asynchronous-native-mutations)
 or [scoped set updates](./server-side-operations#update-a-matching-set) leaves the MCP catalog unchanged.
 The generator omits the generated `Async` siblings, `mutationJob` and `updateMany` fields, even with
 an explicit `include`, a tool prefix or `transactionTools: true`. The latter can still publish the

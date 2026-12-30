@@ -13,7 +13,7 @@ import hostTestsUrl from '../../examples/entity-changes/test/retirable.test.js?u
 
 Subscribe to confirmed creates and updates on any API node. MongoDB and PostgreSQL use the same GraphQL contract. State transitions count as updates.
 
-A [scoped set update](./server-side-operations#update-a-matching-set) in source after 3.24.0 has a separate batch callback. It emits no per-record candidates. Refresh your scoped query after the batch commits.
+Since 3.25.0, a [scoped set update](./server-side-operations#update-a-matching-set) has a separate batch callback. It emits no per-record candidates. Refresh your scoped query after the batch commits.
 
 ## Select entity fields
 

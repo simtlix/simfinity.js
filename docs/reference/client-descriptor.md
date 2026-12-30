@@ -81,7 +81,7 @@ not an entity. A user-registered mutation retains `customMutation`, even if its
 name is `transaction`. This extends format version 1; clients that exhaustively
 handle operation kinds must accept `transaction`. See the [transaction mutation](../guide/mutations#run-several-mutations-in-one-transaction).
 
-The opt-ins in source after 3.24.0 add three operation kinds to format version 1.
+The two opt-ins introduced in 3.25.0 add three operation kinds to format version 1.
 Update any exhaustive list of kinds before enabling them.
 
 | `operation` | Example root | Entity `type` and metadata |

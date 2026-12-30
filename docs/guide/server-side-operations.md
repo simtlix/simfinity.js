@@ -21,12 +21,12 @@ Examples use the selected runtime from [database setup](./databases#runtime-setu
 - One command that creates several records, of one type or several, in a single transaction: a [custom mutation with `saveObject()`](#create-several-records-in-one-custom-mutation).
 - Since 3.16.0, updating, deleting or running a state action on a record with its validators, controller hooks, nested writes and version checks, from a job, a hook or a custom mutation: [`updateObject()`, `deleteObject()` and `transitionObject()`](#update-delete-and-transition-from-code).
 - Since 3.16.0, a client or an agent that sends several generated writes, of several types, that must commit together: the opt-in [transaction mutation](./mutations#run-several-mutations-in-one-transaction), which server code can also execute [in-process](#execute-the-generated-schema-in-process).
-- In source after 3.24.0, one uniform scalar change within a write scope can [update a matching set](#update-a-matching-set). For a handle and a persistent receipt, use [asynchronous native mutations](#asynchronous-native-mutations).
+- Since 3.25.0, one uniform scalar change within a write scope can [update a matching set](#update-a-matching-set). For a handle and a persistent receipt, use [asynchronous native mutations](#asynchronous-native-mutations).
 - Conditional updates, counters, upserts, leases, bulk changes and infrastructure rows without a business lifecycle: the [native model with the session](#use-the-native-model-for-atomic-operations).
 
 ## Asynchronous native mutations
 
-Available in source after 3.24.0 ([#255](https://github.com/simtlix/simfinity.js/issues/255)). Use the fourth argument when building the schema at server startup. Both database facades use the same option.
+Available since 3.25.0 ([#255](https://github.com/simtlix/simfinity.js/issues/255)). Use the fourth argument when building the schema at server startup. Both database facades use the same option.
 
 ```js
 let active = 0;
@@ -105,7 +105,7 @@ MongoDB requires a replica set and one registered connection. Reserve `__simfini
 
 ## Update a matching set
 
-Available in source after 3.24.0 ([#256](https://github.com/simtlix/simfinity.js/issues/256)). A uniform scalar assignment can run as one statement on MongoDB or PostgreSQL. For example, a staff member may edit a common description on every editable company visible in the active workspace. Register `Contact` with the singular endpoint `contact` and the list `contacts`. Keep `workspace` and `editable` server-controlled. This example assumes a read-only `DateTime` field called `updatedAt`.
+Available since 3.25.0 ([#256](https://github.com/simtlix/simfinity.js/issues/256)). A uniform scalar assignment can run as one statement on MongoDB or PostgreSQL. For example, a staff member may edit a common description on every editable company visible in the active workspace. Register `Contact` with the singular endpoint `contact` and the list `contacts`. Keep `workspace` and `editable` server-controlled. This example assumes a read-only `DateTime` field called `updatedAt`.
 
 ```js
 const schema = api.createSchema(null, null, null, {
