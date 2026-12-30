@@ -9,7 +9,11 @@ import { createPostgres } from '@simtlix/simfinity-postgres';
 const fixture = (runtime = createRuntime({ createModel: type => ({ name: type.name }) })) => {
   runtime.preventCreatingCollection(true);
   const Book = new GraphQLObjectType({
-    name: 'Book', fields: { id: { type: GraphQLID }, title: { type: GraphQLString } },
+    name: 'Book',
+    fields: {
+      id: { type: GraphQLID }, title: { type: GraphQLString },
+      isbn: { type: GraphQLString, extensions: { updateMany: false } },
+    },
   });
   runtime.connect(null, Book, 'book', 'books');
   runtime.registerMutation('reportAsync', 'Application report', null, GraphQLString, () => 'custom');
@@ -23,12 +27,11 @@ test.each([
     query() { throw new Error('Unexpected database query'); },
     connect() { throw new Error('Unexpected connection'); },
   } })],
-])('describes opt-in sets and jobs without replacing CRUD or transaction metadata on %s', async (_, build) => {
+])('describes generated sets and opt-in jobs without replacing CRUD or transaction metadata on %s', async (_, build) => {
   const { runtime, Book } = fixture(build());
   const schema = runtime.createSchema(null, null, null, {
     transaction: { name: 'saveBooks', types: [Book] },
     asyncMutations: { namespace: 'test', ownerKey: () => 'single', context: () => ({}) },
-    updateMany: { Book: { fields: ['title'], scope: () => ({}) } },
   });
   const descriptor = buildClientDescriptor(schema);
   expect(JSON.stringify(descriptor)).not.toMatch(/ownerKey|workspace|actorId|tenantId/);
@@ -38,6 +41,10 @@ test.each([
     operation: 'updateMany', type: 'Book', returns: 'UpdateManyResult', description: expect.any(String),
     args: [{ name: 'where', type: 'QLFilterGroup!' }, { name: 'patch', type: 'BookSetPatch!' }],
   });
+  const { types } = descriptor;
+  expect(types.BookSetPatch.fields.map(field => field.name)).toEqual(['title']);
+  expect(types[types.Book.inputs.update].fields.map(field => field.name)).toContain('isbn');
+  expect(types.Book.fields.find(field => field.name === 'isbn').rootInputUsage.update).toBe('optional');
   for (const source of ['addbook', 'updatebook', 'deletebook', 'updateManybook', 'saveBooks']) {
     expect(mutation[source + 'Async']).toMatchObject({
       operation: 'asyncMutation', type: source === 'saveBooks' ? null : 'Book', source, returns: 'MutationJobHandle',

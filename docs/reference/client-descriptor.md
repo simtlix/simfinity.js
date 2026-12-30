@@ -81,14 +81,21 @@ not an entity. A user-registered mutation retains `customMutation`, even if its
 name is `transaction`. This extends format version 1; clients that exhaustively
 handle operation kinds must accept `transaction`. See the [transaction mutation](../guide/mutations#run-several-mutations-in-one-transaction).
 
-The two opt-ins introduced in 3.25.0 add three operation kinds to format version 1.
-Update any exhaustive list of kinds before enabling them.
+Version 3.25.0 introduced three operation kinds in format version 1.
+Include them in any exhaustive list of kinds.
 
 | `operation` | Example root | Entity `type` and metadata |
 | --- | --- | --- |
-| `updateMany` | `updateManybook` | The target type, here `Book`. Read `args` for the filter and the explicit patch input. |
+| `updateMany` | `updateManybook` | The target type, here `Book`. Read `args` for the filter and patch input types. |
 | `asyncMutation` | `updateManybookAsync` | `source` names the original mutation, here `updateManybook`. The entity matches that root, or is `null` for a transaction. |
 | `mutationJob` | `mutationJob` | `null`. The query reads a receipt for the current owner. |
+
+**Unreleased breaking change after 3.25.0.** The source removes the `updateMany` schema option
+and generates set mutations for eligible entities. Discover them in `operations.mutation` and
+follow the `patch` argument to its input type, for example `types.BookSetPatch.fields`.
+Setting `extensions.updateMany: false` on a field excludes it from that patch while preserving
+its ordinary update input and `rootInputUsage`. The format version and `asyncMutations` option
+are unchanged.
 
 These fields do not replace the ordinary CRUD endpoints or add duplicate state actions.
 The descriptor records their GraphQL arguments and results. It contains no job data or permission decisions.

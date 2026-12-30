@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import mongoose from 'mongoose';
-import { GraphQLBoolean, GraphQLEnumType, GraphQLID, GraphQLObjectType, GraphQLScalarType, GraphQLString } from 'graphql';
-import { createMongoAdapter, createRuntime, MAX_RECORD_VERSION } from '../../packages/mongodb/src/index.js';
+import { GraphQLBoolean, GraphQLEnumType, GraphQLID, GraphQLObjectType, GraphQLScalarType, GraphQLString, graphql } from 'graphql';
+import { auth, createMongoAdapter, createRuntime, MAX_RECORD_VERSION } from '../../packages/mongodb/src/index.js';
 
 const uri = process.env.SIMFINITY_MONGODB_URI;
 const errorCode = code => ({ extensions: { code } });
@@ -10,12 +10,16 @@ const errorCode = code => ({ extensions: { code } });
 describe.skipIf(!uri)('MongoDB native set writes', () => {
   let db;
   let sequence = 0;
-  const fixture = async ({ versioned = true, configure, collectionCollation, enable = false } = {}) => {
+  const fixture = async ({ versioned = true, configure, collectionCollation } = {}) => {
     const name = `SetRecord${sequence++}`;
     const State = new GraphQLEnumType({ name: 'State', values: { OPEN: { value: 1 }, CLOSED: { value: 2 } } });
     const DateTime = new GraphQLScalarType({ name: 'DateTime', serialize: value => value.toISOString() });
     const type = new GraphQLObjectType({
-      name, extensions: versioned ? { concurrency: { mode: 'optimistic' } } : {},
+      name, extensions: {
+        ...(versioned && { concurrency: { mode: 'optimistic' } }),
+        updateMany: { updatedAt: 'timestamp' },
+        scope: { find: ({ args, context }) => { args.workspaceId = { value: context.workspaceId }; } },
+      },
       fields: {
         id: { type: GraphQLID }, name: { type: GraphQLString },
         workspaceId: { type: GraphQLID, extensions: { queryable: false, readOnly: true } },
@@ -41,13 +45,11 @@ describe.skipIf(!uri)('MongoDB native set writes', () => {
     });
     const workspaceId = new mongoose.Types.ObjectId();
     const scope = { AND: [{ conditions: [{ field: 'workspaceId', operator: 'EQ', value: String(workspaceId) }] }] };
-    runtime.createSchema(null, null, null, enable ? {
-      updateMany: { [name]: { fields: ['name'], updatedAt: 'timestamp', scope: () => scope } },
-    } : {});
+    const schema = runtime.createSchema();
     await adapter.initialize();
     const execute = (patch, args = scope) => adapter.withTransaction(null, session =>
       adapter.updateMany(Model, type, args, patch, session, { versioned }), Model);
-    return { adapter, type, Model, execute, workspaceId, scope };
+    return { adapter, type, Model, execute, workspaceId, scope, schema };
   };
 
   beforeAll(async () => {
@@ -58,6 +60,28 @@ describe.skipIf(!uri)('MongoDB native set writes', () => {
 
   afterAll(async () => {
     if (db) { await db.dropDatabase(); await db.close(); }
+  });
+
+  test('a Mongoose validator excludes its field while a scoped scalar patch still advances the version and timestamp', async () => {
+    const { Model, schema, workspaceId } = await fixture({ configure: shape => shape.path('name').validate(value => value !== 'changed') });
+    auth.createAuthPlugin({ Mutation: { updateManyrecord: auth.allow() } }, { defaultPolicy: 'ALLOW' }).onSchemaChange({ schema });
+    await Model.collection.insertMany([
+      { workspaceId, name: 'kept', member: false, version: 1 },
+      { workspaceId: new mongoose.Types.ObjectId(), name: 'kept', member: false, version: 1 },
+    ]);
+    const write = patch => graphql({ schema, contextValue: { workspaceId: String(workspaceId) }, source: `mutation {
+      updateManyrecord(where: {conditions: [{field: "name", value: "kept"}]}, patch: ${patch}) { matchedCount modifiedCount }
+    }` });
+    expect((await write('{name: "changed", member: true}')).errors?.[0].message).toContain('Field "name" is not defined');
+    expect(await write('{member: true}')).toEqual({ data: { updateManyrecord: { matchedCount: 1, modifiedCount: 1 } } });
+    const rows = await Model.collection.find({}).sort({ _id: 1 }).toArray();
+    expect(rows[0]).toMatchObject({ name: 'kept', member: true, timestamp: expect.any(Date), version: 2 });
+    expect(rows[1]).toMatchObject({ name: 'kept', member: false, version: 1 });
+    expect(rows[1]).not.toHaveProperty('timestamp');
+
+    Model.schema.path('member').validate(value => value === true);
+    expect((await write('{member: false}')).errors?.[0]).toMatchObject(errorCode('UNSUPPORTED_UPDATE_MANY'));
+    expect(await Model.collection.find({}).sort({ _id: 1 }).toArray()).toEqual(rows);
   });
 
   test('one guarded command handles ObjectId scope, OR, legacy revisions, literal values and stale ordinary writes', async () => {
@@ -179,7 +203,8 @@ describe.skipIf(!uri)('MongoDB native set writes', () => {
   });
 
   test('rechecks middleware installed after a successful schema build', async () => {
-    const { Model, workspaceId, execute } = await fixture({ enable: true });
+    const { Model, workspaceId, execute, schema } = await fixture();
+    expect(schema.getMutationType().getFields().updateManyrecord).toBeDefined();
     await Model.collection.insertOne({ workspaceId, name: 'kept', version: 1 });
     Model.schema.pre('findOneAndUpdate', function () { throw new Error('late guard'); });
     await expect(execute({ name: 'changed' })).rejects.toMatchObject(errorCode('UNSUPPORTED_UPDATE_MANY'));

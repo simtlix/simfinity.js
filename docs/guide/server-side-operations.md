@@ -105,24 +105,37 @@ MongoDB requires a replica set and one registered connection. Reserve `__simfini
 
 ## Update a matching set
 
-Available since 3.25.0 ([#256](https://github.com/simtlix/simfinity.js/issues/256)). A uniform scalar assignment can run as one statement on MongoDB or PostgreSQL. For example, a staff member may edit a common description on every editable company visible in the active workspace. Register `Contact` with the singular endpoint `contact` and the list `contacts`. Keep `workspace` and `editable` server-controlled. This example assumes a read-only `DateTime` field called `updatedAt`.
+**Unreleased breaking change after 3.25.0.** The [published 3.25.0 contract](https://github.com/simtlix/simfinity.js/blob/v3.25.0/docs/guide/server-side-operations.md#update-a-matching-set) takes a schema option. The code below uses the [new type and field declarations](../resources/compatibility#unreleased-set-updates).
+
+A staff member wants to update the description of every editable company in their current list. Put the shared list restriction in `scope.find`. Here `editable` adds a restriction just for this write. If every visible row is editable, omit `update_many`. The application supplies the authenticated context and stores the two read-only fields.
 
 ```js
-const schema = api.createSchema(null, null, null, {
-  updateMany: {
-    Contact: {
-      fields: ['description'],
-      updatedAt: 'updatedAt',
-      scope: ({ context }) => ({
-        conditions: [
-          { field: 'workspace', value: context.workspace.id },
-          { field: 'editable', value: true },
-        ],
-      }),
+const Contact = new GraphQLObjectType({
+  name: 'Contact',
+  extensions: {
+    scope: {
+      find({ args, context }) {
+        args.workspace = { value: context.workspace.id };
+      },
+      // Optional extra restriction for writes to a set.
+      update_many({ args }) {
+        args.editable = { value: true };
+      },
     },
   },
+  fields: {
+    id: { type: GraphQLID },
+    workspace: { type: GraphQLString, extensions: { readOnly: true, queryable: false } },
+    editable: { type: GraphQLBoolean, extensions: { readOnly: true, queryable: false } },
+    kind: { type: GraphQLString, extensions: { updateMany: false } },
+    description: { type: GraphQLString },
+  },
 });
+api.connect(null, Contact, 'contact', 'contacts');
+const schema = api.createSchema();
 ```
+
+A field with `extensions: { updateMany: false }` remains available to ordinary updates. Here a client may filter by `kind`, but the patch accepts only `description`. To omit both set roots for an entire type, put `updateMany: false` beside `scope` in that type's `extensions`. Neither switch affects ordinary updates.
 
 ```graphql
 mutation DescribeCompanies {
@@ -136,29 +149,41 @@ mutation DescribeCompanies {
 }
 ```
 
-**Who can write.** Install the native [authorization plugin](./authorization) on the original schema. Check the business permission on `Mutation.updateManycontact`. Simfinity also checks `Mutation.updatecontact` with `{ input: patch }` (no ID or version), `RootQueryType.contacts` with the caller's filter under `AND`, and the field permissions for every caller filter and assignment. Field rules run without a parent. Grant the selected `UpdateManyResult` fields as well. Like any GraphQL mutation, resolving the response can fail after the write commits.
+**Who can write.** Install the native [authorization plugin](./authorization) on the original schema. Every installed plugin must grant the exact operation. A wildcard or default allowance alone denies the request. This example uses a host permission function for a synchronous edit with the selection above.
 
-**Which rows change.** The database applies the intersection of the original caller group, the generated list's effective filters including `scope.find`, and the mandatory write group. Each can contain nested `AND` and `OR`. Server predicates can constrain fields marked `queryable: false`. Derive the write group from current trusted authority. The optional async mode rebuilds that authority first. Simfinity has no built-in tenant fields. Include every required partition and editable-row condition in the write policy, even when the list already restricts reads. Omission of a business constraint in host code cannot be detected by the framework.
+```js
+const canEdit = (_, args, context) => context.canEditContacts === true;
+const plugin = createAuthPlugin({
+  Mutation: { updateManycontact: canEdit, updatecontact: canEdit },
+  RootQueryType: { contacts: canEdit },
+  Contact: { kind: canEdit, description: canEdit },
+  UpdateManyResult: { matchedCount: canEdit, modifiedCount: canEdit },
+});
+```
 
-`scope({ context, session, patch })` may be asynchronous. It runs in each transaction attempt and must return a complete nonempty filter group or throw. Recheck contextual grants there when needed. The generated `update` middleware receives a frozen input without an ID. The usual list middleware and scope run on each attempt. Field `UPDATE` validators run once per attempt on the uniform input. Do not use rules requiring the current row, an individual approval or per-row history.
+The normal update check receives `{ input: patch }` without an ID or version. The list check receives the caller's filter under `AND`. Field rules check the caller's filters and assignments without a parent. Grant selected result fields too. Resolving the response can fail after commit.
+
+**Which rows change.** Each transaction attempt intersects the original caller group, the effective list filters including `scope.find` and any additional `scope.update_many` predicate. An `OR` inside one of them cannot override the others. Server predicates can constrain fields marked `queryable: false`. Without a `find` scope, there is no implicit list restriction. A `get_by_id` scope alone cannot constrain this set. Grant the operation only when the resulting predicate enforces the entire write policy.
+
+An optional `update_many({ type, args, operation, context, session, patch })` receives empty query arguments, the active session and the frozen patch. Add at least one condition to `args` or throw. Simfinity awaits the function and ignores its return value. The usual list middleware and scope run per attempt. Update middleware receives frozen input without an ID. Field `UPDATE` validators run once per attempt on the uniform input. Use individual updates for rules requiring the previous row or per-row approval.
 
 | Capability | Contract |
 | --- | --- |
 | Filter | A nonempty `QLFilterGroup!` over direct stored scalars or enums. Use literal values and the native operators for the field. `IN []` matches nothing. Missing values, nulls, other empty lists, comparisons between paths, emptiness tests, quantified groups, joins, sort and pagination are rejected. Use scalar filters or groups in list scopes. |
-| Patch | A nonempty `ContactSetPatch!` derived from the generated update input and the explicit allowlist. Set non-null strings, numbers, booleans or primitive enum values. Omission leaves a field untouched. IDs, versions, read-only or computed fields, state actions, lists, embedded values and all relationships are excluded. This also excludes scalar fields used as reference or inverse collection keys. |
-| Lifecycle | Types with `onUpdating`, `onUpdated`, `onUpdateCommitted` or type-level update validators require individual operations. Use ordinary mutations for normalization based on prior values, protected references, per-row audit or side effects. A timestamp can be managed through the optional `updatedAt` option. |
+| Patch | A nonempty `ContactSetPatch!` derived from eligible fields of the generated update input, excluding fields marked `updateMany: false`. Set non-null strings, numbers, booleans or primitive enum values. Omission leaves a field untouched. IDs, versions, read-only or computed fields, state actions, lists, embedded values and all relationships are excluded. This also excludes scalar fields used as reference or inverse collection keys. |
+| Lifecycle | Types with `onUpdating`, `onUpdated`, `onUpdateCommitted` or type-level update validators require individual operations. Use ordinary mutations for normalization based on prior values, protected references, per-row audit or side effects. To stamp a read-only `DateTime`, set `extensions: { updateMany: { updatedAt: 'updatedAt' } }` on the type. A managed stamp is never a client assignment. Setting `updateMany: false` on the named stamp rejects the configuration. |
 | Counts | Zero matches succeeds. Equal values on an unversioned row produce zero modifications unless another value, such as the timestamp, changes. Each count must fit a nonnegative GraphQL Int. |
 | Optimistic concurrency | Every match advances its current version even for equal values. An exhausted or invalid version aborts the entire set. An older individual edit then conflicts after a successful set update. This operation has no per-row expected versions. It acts on the set matching at execution time. |
 
-One native transaction owns the update. On MongoDB it issues a single multi-update in the active replica-set session. Use binary collection collation and ordinary scalar paths. The command uses simple collation. Non-simple schema collation, discriminators, custom casts, reference assignments or selector changes, function-based references, relevant query or aggregate hooks, and assignment paths with setters, getters, immutability or custom validators are unsupported. Mongoose-managed timestamps can install such hooks. Simfinity checks the model and all allowed paths at schema creation and rechecks the actual assignment at execution. For example, a Mongoose enum validator or trim setter on an allowed path can fail startup with `UNSUPPORTED_UPDATE_MANY`. Use ordinary mutations when the model requires these features.
+One native transaction owns the update. On MongoDB it issues a single multi-update in the active replica-set session. Use binary collection collation and ordinary scalar paths. The command uses simple collation. Non-simple schema collation, discriminators, custom casts, reference assignments or selector changes, function-based references, relevant query or aggregate hooks, and assignment paths with setters, getters, immutability or custom validators are unsupported. Mongoose-managed timestamps can install such hooks. Simfinity omits unsupported fields at schema creation, for example a path with a trim setter. An incompatible model or an empty patch type omits the operation. The adapter checks the actual assignment again at execution and can reject it with `UNSUPPORTED_UPDATE_MANY`. Use ordinary mutations when the model requires these features.
 
 On PostgreSQL one parameterized statement counts matches and applies the same predicate in an `UPDATE`. PostgreSQL may scan the predicate twice. Neither path reads IDs into the application. The ordinary transaction mutation does not contain a set operation.
 
 **Contention.** Transaction retries can repeat the scope, middleware and validators. A retry evaluates the predicates again. An exhausted write conflict can yield `TRANSACTION_RETRY_EXCEEDED` with zero committed changes. Re-read the scoped data before deciding whether to apply another edit. A deliberate new submission after a confirmed failure needs a fresh key.
 
-**After commit.** An optional controller `onUpdateManyCommitted({ matchedCount, modifiedCount }, context)` runs once when the set changed something, with the existing best-effort [callback guarantees](./controllers#after-commit-callbacks). Use it for trusted cache invalidation. A callback failure cannot reverse the commit or replace a successful receipt. No individual subscription event or global count is published. Refresh the affected scoped queries after completion and reconcile independently on other clients.
+**After commit.** An optional controller `onUpdateManyCommitted({ matchedCount, modifiedCount }, context)` runs once when the set changed something, with the existing best-effort [callback guarantees](./controllers#after-commit-callbacks). Use it for trusted cache invalidation. A callback failure cannot reverse the commit or replace a successful receipt. No individual subscription event or global count is published. Requery the scoped list after success, including filters, totals and pagination. Rows can enter or leave a filtered page. Other tabs must refresh independently.
 
-**Asynchronous execution.** Enable [asyncMutations](#asynchronous-native-mutations) alongside `updateMany`. Grant the async sibling and job fields too. The same resolver runs with renewed authority. A single set is one operation. On success `committed` is 1 and the receipt has both counts. Other operations and unsuccessful sets have null counts.
+**Asynchronous execution.** Enable [asyncMutations](#asynchronous-native-mutations) in `createSchema`. Grant `Mutation.updateManycontactAsync` explicitly in addition to the synchronous operation and job fields. The same resolver runs with renewed authority. A single set is one operation. On success `committed` is 1 and the receipt has both counts. Other operations and unsuccessful sets have null counts.
 
 ```graphql
 mutation StartEdit($where: QLFilterGroup!, $patch: ContactSetPatch!) {

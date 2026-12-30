@@ -155,7 +155,7 @@ const schema = simfinity.createSchema(
   includedQueryTypes,
   includedMutationTypes,
   includedCustomMutations,
-  { includedCustomQueries, transaction, entityChanges, asyncMutations, updateMany },
+  { includedCustomQueries, transaction, entityChanges, asyncMutations },
 );
 ```
 
@@ -170,7 +170,11 @@ Before it creates any model, `createSchema()` validates the scope of every regis
 | `includedCustomMutations` | Array of registered custom mutation names. |
 | `options` | Optional plain object. `includedCustomQueries` is an array of registered custom query names. Since 3.16.0, `transaction` adds the [transaction field](#the-transaction-option). Set `entityChanges` to `true` (3.23.0 or later) or `'typed'` (requires 3.24.0 or later) to enable [subscriptions](#configureentitychanges) on a configured runtime. It defaults to `false`. |
 
-Since 3.25.0, [`asyncMutations`](../guide/server-side-operations#asynchronous-native-mutations) adds typed job handles, optional UUIDv4 submission keys and an owner-scoped `mutationJob` query with permission-checked result IDs. Supply `namespace`, `ownerKey(context): string | Promise<string>` and `context(ownerKey: string)`. The host derives the opaque key from authenticated state and returns a fresh execution context for that key, directly or through a promise. The store persists the key verbatim. The host can also provide `dispose`, `maxActive`, `onActiveChange` and `onError`. [`updateMany`](../guide/server-side-operations#update-a-matching-set) adds a set mutation for each opted-in entity. Both need the native auth plugin. The options are independent. Declaring both also adds the async set mutation.
+Since 3.25.0, [`asyncMutations`](../guide/server-side-operations#asynchronous-native-mutations) adds typed job handles, optional UUIDv4 submission keys and an owner-scoped `mutationJob` query with permission-checked result IDs. Supply `namespace`, `ownerKey(context): string | Promise<string>` and `context(ownerKey: string)`. The host derives the opaque key from authenticated state and returns a fresh execution context for that key, directly or through a promise. The store persists the key verbatim. The host can also provide `dispose`, `maxActive`, `onActiveChange` and `onError`. Async mutations require the native auth plugin.
+
+**Unreleased breaking change after 3.25.0.** Remove the `updateMany` map from the fourth argument. The source now generates [set updates](../guide/server-side-operations#update-a-matching-set) for eligible entities with both list and update roots. Set `extensions.updateMany: false` on a type to omit its set mutation or on a field to exclude it from the patch. A type can instead declare `extensions.updateMany: { updatedAt: 'stamp' }` for a read-only `DateTime` field.
+
+Set updates apply `extensions.scope.find` and any additional restrictions in `extensions.scope.update_many`. Grant the exact mutation name in the native auth plugin. With `asyncMutations`, grant the `Async` sibling separately. The 3.25.0 `asyncMutations` option is unchanged.
 
 Omitting an allowlist or passing `null` includes all registered entries in that category, and so does omitting `includedCustomQueries` or setting it to `null`. An empty array excludes that category's fields. Names that are not registered are ignored. String type names do not work in the first two arrays.
 

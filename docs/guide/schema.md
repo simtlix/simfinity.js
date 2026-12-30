@@ -197,6 +197,7 @@ For a connected `Serie` type:
 | Storage model | Mongoose model/collection or PostgreSQL table named from `Serie` |
 | Root queries | `serie`, `series`, `series_aggregate` |
 | Root mutations | `addserie`, `updateserie`, `deleteserie` |
+| Eligible types in unreleased source | [`updateManyserie`](./server-side-operations#update-a-matching-set) with `SerieSetPatch`. Requires an explicit grant. Use `extensions.updateMany: false` to omit the type or exclude a field. |
 
 Scalar and enum fields become filters on the list query, except [virtual fields](./queries#virtual-fields), which get neither filters nor inputs. Object and collection fields receive relation-aware inputs. State machines add their own action mutations.
 

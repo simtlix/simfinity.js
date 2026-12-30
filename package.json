@@ -34,7 +34,7 @@
     "globals": "^16.3.0",
     "graphql": "^16.11.0",
     "graphql-middleware": "^6.1.35",
-    "js-yaml": "^4.3.2",
+    "js-yaml": "^4.3.3",
     "mongoose": "^9.13.5",
     "vitest": "^4.1.12"
   },

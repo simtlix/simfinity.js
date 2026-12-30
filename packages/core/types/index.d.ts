@@ -447,24 +447,33 @@ export interface MiddlewareContext {
   [key: string]: any;
 }
 /** Operations that a type's `extensions.scope` can restrict. */
-export type ScopeOperation = 'find' | 'get_by_id' | 'aggregate';
-/** Argument of a scope function. Mutate `args` in place; the return value is ignored. */
-export interface ScopeParams<Model = any, Session = any> {
+export type ScopeOperation = 'find' | 'get_by_id' | 'aggregate' | 'update_many';
+/**
+ * Mutate `args` in place. The return value is ignored. A declared `update_many` scope must
+ * add a predicate to its own empty arguments on each attempt, in addition to the list scope.
+ * Only this scope receives the active session and the frozen assignments.
+ */
+export type ScopeParams<Model = any, Session = any, Operation extends ScopeOperation = ScopeOperation> = {
   type: RuntimeRegistration<Model, Session>;
   args: Record<string, any>;
-  operation: ScopeOperation;
   context: any;
-}
-export type ScopeFunction<Model = any, Session = any> = (params: ScopeParams<Model, Session>) => unknown;
+} & (Operation extends 'update_many'
+  ? { operation: Operation; session: Session; patch: Readonly<Record<string, unknown>> }
+  : { operation: Operation });
+export type ScopeFunction<Model = any, Session = any, Operation extends ScopeOperation = ScopeOperation> =
+  (params: ScopeParams<Model, Session, Operation>) => unknown;
 /**
  * Value of a type's `extensions.scope`: a plain object whose keys are scope operations and whose
- * values are functions. Omit a key to leave that operation unscoped. A present key must hold a
+ * values are functions. Omit a key for no additional scope on that operation. Set updates always
+ * apply the list's `find` scope and require explicit authorization. A present key must hold a
  * function: `{ find: undefined }` type-checks but throws `INVALID_SCOPE` (500) at startup, so
  * leave the key out instead. Every own string key is checked, including non-enumerable ones. Any
  * other shape throws `INVALID_SCOPE` at registration, at `createSchema()`, or on a read after it
  * was changed.
  */
-export type TypeScopes<Model = any, Session = any> = Partial<Record<ScopeOperation, ScopeFunction<Model, Session>>>;
+export type TypeScopes<Model = any, Session = any> = {
+  [Operation in ScopeOperation]?: ScopeFunction<Model, Session, Operation>;
+};
 /**
  * Value of a type's `extensions.concurrency`: the entity is protected by optimistic concurrency.
  * Simfinity adds a read-only `version: RecordVersion!` field to the type, which starts at 1 and grows
@@ -548,13 +557,12 @@ export interface UpdateManyResult {
   modifiedCount: number;
 }
 
-export interface UpdateManyOptions {
-  fields: readonly string[];
-  /** A trusted write predicate in addition to the ordinary list scope. */
-  scope(input: { context: any; session: any; patch: Readonly<Record<string, unknown>> }): FilterGroup | Promise<FilterGroup>;
-  /** An optional read-only DateTime field stamped once per attempt. */
-  updatedAt?: string;
-}
+/**
+ * A type's `extensions.updateMany`. Set it to `false` to omit the set operation or name a
+ * read-only DateTime field to stamp on each attempt. On a field, only `false` is supported.
+ * It excludes that assignment from the set patch without affecting individual writes.
+ */
+export type UpdateManyDeclaration = false | { updatedAt: string };
 
 /**
  * The fourth `createSchema()` argument. Any other key, or a value that is not a plain object,
@@ -563,8 +571,6 @@ export interface UpdateManyOptions {
 export interface CreateSchemaOptions {
   /** Explicit same-process Async siblings and scoped mutationJob query. */
   asyncMutations?: AsyncMutationOptions;
-  /** Opt in by registered GraphQL type name. */
-  updateMany?: Record<string, UpdateManyOptions>;
   /** True exposes the enum signal. 'typed' also exposes per-entity selections. Requires {@link Runtime.configureEntityChanges}. */
   entityChanges?: boolean | 'typed';
   /**
@@ -705,6 +711,8 @@ export interface Runtime<Model = any, Session = any> {
    * an included custom query named like an included generated query throws `QUERY_NAME_CONFLICT`
    * (500). `options.transaction` adds the generated transaction field (see {@link CreateSchemaOptions}).
    * `options.entityChanges` exposes the subscription on a configured runtime.
+   * Eligible entities with generated list and update fields also get a set mutation on supporting
+   * adapters (see {@link UpdateManyDeclaration}). `options.asyncMutations` adds submission fields.
    * A schema without mutation fields has no `Mutation` root.
    */
   createSchema(includedQueryTypes?: GraphQLObjectType[] | null, includedMutationTypes?: GraphQLObjectType[] | null, includedCustomMutations?: string[] | null, options?: CreateSchemaOptions): GraphQLSchema;
@@ -863,7 +871,10 @@ export interface DatabaseAdapter<Model = any, Session = any> {
    * type here may not have it yet; `describeModels(registrations)` describes it either way.
    */
   prepare?(registrations: RuntimeRegistration<Model, Session>[], options: { createCollection: boolean; mutationJobs?: true }): void;
-  /** Optional schema-time eligibility check for assignment and managed paths. */
+  /**
+   * Schema-time eligibility check for assignment and managed paths. The runtime may retry with
+   * individual paths after `UNSUPPORTED_UPDATE_MANY` to omit incompatible assignments.
+   */
   assertUpdateManyModel?(model: Model, type: GraphQLObjectType, fields: readonly string[], options: { versioned: boolean }): void;
   /** A single scoped set write inside the active transaction. Never drop a predicate. */
   updateMany?(model: Model, type: GraphQLObjectType, args: Record<string, any>, patch: Record<string, any>,
@@ -1322,7 +1333,10 @@ export type PermissionSchema = Record<string, TypePermissions>;
 
 /** Options for the auth plugin / middleware factories. */
 export interface AuthPluginOptions {
-  /** Policy applied when no rule matches. Default 'DENY'. */
+  /**
+   * Policy applied when no rule matches. Default 'DENY'. Generated set mutations and their
+   * async submissions require exact grants even with 'ALLOW' or a wildcard.
+   */
   defaultPolicy?: 'ALLOW' | 'DENY';
   debug?: boolean;
 }

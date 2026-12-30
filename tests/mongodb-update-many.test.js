@@ -13,7 +13,7 @@ describe('MongoDB set update schema eligibility', () => {
     const DateTime = new GraphQLScalarType({ name: 'DateTime', serialize: value => value.toISOString() });
     const Category = new GraphQLEnumType({ name: 'Category', values: { A: { value: 1 }, B: { value: 2 } } });
     const type = new GraphQLObjectType({
-      name, extensions: { concurrency: { mode: 'optimistic' } },
+      name, extensions: { concurrency: { mode: 'optimistic' }, updateMany: { updatedAt: 'timestamp' } },
       fields: {
         id: { type: GraphQLID }, title: { type: GraphQLString }, category: { type: Category },
         timestamp: { type: DateTime, extensions: { readOnly: true } },
@@ -23,10 +23,11 @@ describe('MongoDB set update schema eligibility', () => {
       { autoCreate: false, autoIndex: false });
     configure?.(shape);
     runtime.connect(configure ? db.model(name, shape) : null, type, 'entry', 'entries');
-    const enable = fields => runtime.createSchema(null, null, null, { updateMany: {
-      [name]: { fields, updatedAt: 'timestamp', scope: () => ({ conditions: [{ field: 'category', value: 'A' }] }) },
-    } });
-    return { runtime, enable };
+    return runtime.createSchema().getMutationType().getFields();
+  };
+  const patchFields = roots => {
+    expect(roots.updateManyentry).toBeDefined();
+    return Object.keys(roots.updateManyentry.args.find(arg => arg.name === 'patch').type.ofType.getFields());
   };
 
   afterAll(async () => {
@@ -35,28 +36,37 @@ describe('MongoDB set update schema eligibility', () => {
   });
 
   it.each([
-    ['timestamps', shape => shape.set('timestamps', true)],
     ['trim', shape => shape.path('title').trim()],
     ['enum', shape => shape.path('title').enum('A', 'B')],
     ['validator', shape => shape.path('title').validate(() => false)],
     ['missing path', shape => shape.remove('title')],
+    ['getter', shape => shape.path('title').get(value => value)],
+    ['immutable path', shape => shape.path('title').immutable(true)],
+    ['custom cast', shape => shape.path('title').castFunction(value => value)],
+    ['reference', shape => shape.path('title').ref('Other')],
+    ['reference selector', shape => shape.add({ target: { type: String, refPath: 'title' } })],
+  ])('excludes just the field with a Mongoose %s from the generated patch', (_, configure) => {
+    const roots = fixture(configure);
+    expect(patchFields(roots)).toEqual(['category']);
+    expect(roots.updateentry.args.find(arg => arg.name === 'input').type.ofType.getFields().title).toBeDefined();
+  });
+
+  it.each([
+    ['timestamps', shape => shape.set('timestamps', true)],
     ['incompatible timestamp', shape => shape.add({ timestamp: String })],
     ['immutable timestamp', shape => shape.path('timestamp').immutable(true)],
     ['version validator', shape => shape.path('version').validate(() => false)],
-  ])('rejects %s before serving the generated field', (_, configure) => {
-    const { enable } = fixture(configure);
-    expect(() => enable(['title'])).toThrow(expect.objectContaining({
-      extensions: expect.objectContaining({ code: 'UNSUPPORTED_UPDATE_MANY' }),
-    }));
-  });
-
-  it('keeps ordinary mutations and unrelated fields available', () => {
-    const { runtime, enable } = fixture(shape => shape.path('title').trim());
-    expect(runtime.createSchema().getMutationType().getFields().updateentry).toBeDefined();
-    expect(enable(['category']).getMutationType().getFields().updateManyentry).toBeDefined();
+    ['aggregate hook', shape => shape.pre('aggregate', function () {})],
+    ['update hook', shape => shape.pre('findOneAndUpdate', function () {})],
+    ['computed reference', shape => shape.add({ target: { type: String, refPath: () => 'title' } })],
+    ['no eligible paths', shape => { shape.path('title').trim(); shape.path('category').min(1); }],
+  ])('omits just the set mutation for a model with %s', (_, configure) => {
+    const roots = fixture(configure);
+    expect(roots.updateentry).toBeDefined();
+    expect(roots.updateManyentry).toBeUndefined();
   });
 
   it('accepts generated scalar, numeric enum, timestamp and version paths', () => {
-    expect(fixture().enable(['title', 'category']).getMutationType().getFields().updateManyentry).toBeDefined();
+    expect(patchFields(fixture())).toEqual(['title', 'category']);
   });
 });

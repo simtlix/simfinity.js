@@ -1026,7 +1026,7 @@ describe('output', () => {
 });
 
 describe('GraphQL-only job and set operations', () => {
-  const fixture = (enabled = true) => {
+  const fixture = ({ asyncMutations = true, sets = true, collisions = false } = {}) => {
     const api = createRuntime({
       createModel: type => ({ name: type.name }),
       assertTransactionModels() {},
@@ -1035,22 +1035,61 @@ describe('GraphQL-only job and set operations', () => {
     });
     const Contact = new GraphQLObjectType({
       name: 'Contact', fields: { id: { type: GraphQLID }, note: { type: GraphQLString } },
+      extensions: sets ? {} : { updateMany: false },
     });
     api.connect(null, Contact, 'contact', 'contacts');
     api.registerMutation('reportAsync', 'A custom mutation', null, GraphQLString, () => 'custom');
     api.registerMutation('updateManyLabels', 'Custom labels', null, GraphQLString, () => 'custom');
-    if (!enabled) api.registerCustomQuery('mutationJob', 'Custom status', null, GraphQLString, () => 'custom');
+    if (collisions) {
+      for (const name of ['UpdateManyResult', 'ContactSetPatch']) {
+        const output = new GraphQLObjectType({ name, fields: { note: { type: GraphQLString } } });
+        api.registerCustomQuery(`get${name}`, 'Application result', null, output, () => ({}));
+      }
+    }
+    if (!asyncMutations) api.registerCustomQuery('mutationJob', 'Custom status', null, GraphQLString, () => 'custom');
     return api.createSchema(null, null, null, {
       transaction: { types: [Contact] },
-      ...(enabled && {
+      ...(asyncMutations && {
         asyncMutations: { namespace: 'test', ownerKey: () => 'single', context: () => ({}) },
-        updateMany: { Contact: { fields: ['note'], scope: () => ({}) } },
       }),
     });
   };
 
   const generated = ['mutationJob', 'addcontactAsync', 'updatecontactAsync', 'deletecontactAsync',
     'transactionAsync', 'updateManycontact', 'updateManycontactAsync'];
+
+  test('keeps a generated set mutation GraphQL-only without enabling async submissions', () => {
+    const schema = fixture({ asyncMutations: false });
+    expect(schema.getMutationType().getFields().updateManycontact).toBeDefined();
+    expect(toolNames(schema)).not.toContain('updateManycontact');
+  });
+
+  test('recognizes numbered set types after SDL and introspection rebuilds without descriptions', () => {
+    const source = fixture({ collisions: true });
+    const set = source.getMutationType().getFields().updateManycontact;
+    expect(set.type.name).toBe('UpdateManyResult2');
+    expect(String(set.args.find(arg => arg.name === 'patch').type)).toBe('ContactSetPatch2!');
+    const schema = withMutationField(source, 'updateManyReport', {
+      type: set.type,
+      args: { where: { type: set.args.find(arg => arg.name === 'where').type }, patch: { type: GraphQLString } },
+    });
+    const rebuilt = fromSDL(schema, { descriptions: false });
+    const { results: [remote] } = fromIntrospection(schema, false, [{}], { descriptions: false });
+    for (const visible of [toolNames(schema), toolNames(rebuilt), remote.names]) {
+      expect(visible).not.toContain('updateManycontact');
+      expect(visible).not.toContain('updateManycontactAsync');
+      expect(visible).toContain('updateManyReport');
+    }
+  });
+
+  test('retains the 3.25.0 exclusion for rebuilt set roots with renamed inputs', () => {
+    const source = fixture();
+    const schema = withMutationField(source, 'updateManyRemote', {
+      type: source.getType('UpdateManyResult'),
+      args: { where: { type: GraphQLString }, patch: { type: GraphQLString } },
+    });
+    expect(toolNames(fromSDL(schema, { descriptions: false }))).not.toContain('updateManyRemote');
+  });
 
   test.each([
     {}, { transactionTools: true }, { excludeTypes: ['Contact'] }, { exclude: ['deletecontact'] },
@@ -1064,12 +1103,13 @@ describe('GraphQL-only job and set operations', () => {
       expect(names(tools)).not.toContain(toolName);
       expect(thrown(() => getOperation(toolName)).code).toBe('MCP_TOOL_NOT_FOUND');
     }
-    const expected = toolNames(fixture(false), options).filter(name => name !== (options.toolNamePrefix ?? '') + 'mutationJob');
+    const expected = toolNames(fixture({ asyncMutations: false, sets: false }), options)
+      .filter(name => name !== (options.toolNamePrefix ?? '') + 'mutationJob');
     expect(names(tools)).toEqual(expected);
   });
 
   test('retains application operations that only share a name, prefix or suffix', () => {
-    const schema = fixture(false);
+    const schema = fixture({ asyncMutations: false, sets: false });
     for (const candidate of [schema, fromSDL(schema, { descriptions: false })]) {
       expect(toolNames(candidate)).toEqual(expect.arrayContaining(['mutationJob', 'reportAsync', 'updateManyLabels']));
     }
@@ -1077,6 +1117,7 @@ describe('GraphQL-only job and set operations', () => {
 
   test('remains closed on rebuild without extensions, descriptions or a synchronous sibling', () => {
     const schema = fixture();
+    expect(schema.getMutationType().getFields().updateManycontactAsync).toBeDefined();
     const options = { transactionTools: true };
     const rebuilt = fromSDL(schema, { descriptions: false });
     const { results: [remote] } = fromIntrospection(schema, false, [options], { descriptions: false, drop: 'deletecontact' });

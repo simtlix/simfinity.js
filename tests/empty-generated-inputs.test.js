@@ -311,7 +311,10 @@ describe.each(Object.keys(backends))('generated inputs without fields on %s', (b
     // Schemas whose generated mutations do not reach Doc's inputs start today, and keep starting.
     const { schema } = build([Doc, Other], { noEndpoint: [Stamp], included: [Other] });
     expect(validateSchema(schema)).toEqual([]);
-    expect(mutationNames(schema)).toEqual([`add${lower}visible`, `delete${lower}visible`, `update${lower}visible`]);
+    expect(mutationNames(schema)).toEqual([
+      `add${lower}visible`, `delete${lower}visible`, `update${lower}visible`,
+      ...(backend === 'core' ? [] : [`updateMany${lower}visible`]),
+    ]);
     expect(warnings()).toEqual(expect.arrayContaining([
       expect.stringContaining(`${p}HiddenDoc.stamp is left out of generated create and update inputs`),
       expect.stringContaining(`${p}HiddenDoc.stamps is left out of generated create and update inputs`),

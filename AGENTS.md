@@ -121,9 +121,9 @@ or changes their version. See the contributor guide for the one-time trust setup
 
 ### Native async mutations and set writes
 
-Keep both schema options independent and opt-in. Only the submitting process schedules work. Rebuild authority before executing the same native resolver and stage success in the business transaction. A poll never claims, cancels or replays a job. Preserve the unique owner-scoped submission key, current list authorization for each selected result ID and sanitized errors. Keep the new roots out of generated MCP tools. See the [server guide](docs/guide/server-side-operations.md#asynchronous-native-mutations).
+Keep `asyncMutations` opt-in. Generate eligible set mutations from type declarations and require an exact native grant on each set root, including its async sibling. Only the submitting process schedules work. Rebuild authority before executing the same native resolver and stage success in the business transaction. A poll never claims, cancels or replays a job. Preserve the unique owner-scoped submission key, current list authorization for each selected result ID and sanitized errors. Keep the new roots out of generated MCP tools. See the [server guide](docs/guide/server-side-operations.md#asynchronous-native-mutations).
 
-Intersect the original filter, effective list scope and explicit write policy in one transactional database update. Reject unsupported predicates and models, individual update hooks and relationship storage keys. Each matched protected version advances or the entire write rolls back. Use only the batch callback after commit.
+Honor `extensions.updateMany: false` on a type or field. Intersect the original filter, effective list scope and any additional `scope.update_many` policy in one transactional database update. Reject unsupported predicates and models, individual update hooks and relationship storage keys. Each matched protected version advances or the entire write rolls back. Use only the batch callback after commit.
 
 ### Entity change subscriptions
 
