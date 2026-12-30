@@ -10,7 +10,7 @@ const errorCode = code => ({ extensions: { code } });
 describe.skipIf(!uri)('MongoDB native set writes', () => {
   let db;
   let sequence = 0;
-  const fixture = async ({ versioned = true, configure, collectionCollation } = {}) => {
+  const fixture = async ({ versioned = true, configure, collectionCollation, enable = false } = {}) => {
     const name = `SetRecord${sequence++}`;
     const State = new GraphQLEnumType({ name: 'State', values: { OPEN: { value: 1 }, CLOSED: { value: 2 } } });
     const DateTime = new GraphQLScalarType({ name: 'DateTime', serialize: value => value.toISOString() });
@@ -39,10 +39,12 @@ describe.skipIf(!uri)('MongoDB native set writes', () => {
       initialState: State.getValue('OPEN'),
       actions: { close: { from: State.getValue('OPEN'), to: State.getValue('CLOSED') } },
     });
-    runtime.createSchema();
-    await adapter.initialize();
     const workspaceId = new mongoose.Types.ObjectId();
     const scope = { AND: [{ conditions: [{ field: 'workspaceId', operator: 'EQ', value: String(workspaceId) }] }] };
+    runtime.createSchema(null, null, null, enable ? {
+      updateMany: { [name]: { fields: ['name'], updatedAt: 'timestamp', scope: () => scope } },
+    } : {});
+    await adapter.initialize();
     const execute = (patch, args = scope) => adapter.withTransaction(null, session =>
       adapter.updateMany(Model, type, args, patch, session, { versioned }), Model);
     return { adapter, type, Model, execute, workspaceId, scope };
@@ -174,6 +176,14 @@ describe.skipIf(!uri)('MongoDB native set writes', () => {
     expect(attempts).toBe(2);
     expect(counts).toEqual({ matchedCount: 0, modifiedCount: 0 });
     expect(await Model.collection.findOne({})).toMatchObject({ version: 2, name: 'initial' });
+  });
+
+  test('rechecks middleware installed after a successful schema build', async () => {
+    const { Model, workspaceId, execute } = await fixture({ enable: true });
+    await Model.collection.insertOne({ workspaceId, name: 'kept', version: 1 });
+    Model.schema.pre('findOneAndUpdate', function () { throw new Error('late guard'); });
+    await expect(execute({ name: 'changed' })).rejects.toMatchObject(errorCode('UNSUPPORTED_UPDATE_MANY'));
+    expect(await Model.collection.findOne({})).toMatchObject({ name: 'kept', version: 1 });
   });
 
   test('a unique-key violation rolls back all prior changes and never exposes stored values', async () => {

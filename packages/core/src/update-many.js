@@ -152,8 +152,12 @@ export const addSetUpdates = ({ mutation, query, adapter, options, types, update
     });
     if (updatedAt !== undefined && (storage(updatedAt)?.name !== 'DateTime'
       || !gqltype.getFields()[updatedAt].extensions.readOnly)) throw invalid('updatedAt must name a read-only DateTime');
+    adapter.assertUpdateManyModel?.(type.model, gqltype, updatedAt ? [...fields, updatedAt] : fields, {
+      versioned: isProtected(gqltype),
+    });
     source.extensions.simfinitySetSource = {};
     config.fields[root] = {
+      description: `Apply a uniform patch to the writable ${name} records matching the scoped filter.`,
       type: result,
       args: { where: { type: new GraphQLNonNull(group) }, patch: { type: new GraphQLNonNull(patchType) } },
       extensions: { simfinityMutation: { typeName: name, operation: 'update_many' } },

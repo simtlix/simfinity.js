@@ -229,6 +229,19 @@ for (const engine of ['mongodb', 'postgres']) {
       expect(untouched.map(row => row.version).sort()).toEqual([1, 1, 1, 1, MAX_RECORD_VERSION]);
     }, 15000);
 
+    it('recovers one set by key, retaining array order and ignoring object order', async () => {
+      await seed([{}]);
+      const keyed = start.replace('where: $where', `idempotencyKey: "${randomUUID()}", where: $where`);
+      const { jobId } = await run(keyed, { where });
+      await waitFor(jobId, { status: 'SUCCEEDED', committed: 1, matchedCount: 1, modifiedCount: 1, errorCode: null });
+      const reordered = { OR: [{ conditions: [{ value: 'company', field: 'kind' }] }, where.OR[1]] };
+      expect(await run(keyed, { where: reordered })).toEqual({ jobId });
+      const changed = await execute(keyed, { where: { OR: [...where.OR].reverse() } });
+      expect(changed.errors[0].extensions.code).toBe('IDEMPOTENCY_CONFLICT');
+      singleWrite();
+      expect((await readAll())[0].version).toBe(2);
+    });
+
     it('makes ordinary optimistic writes stale, including after setting an equal value', async () => {
       await seed([{ description: 'new' }]);
       const [seen] = await run('{ contacts { id version } }');
