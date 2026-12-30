@@ -6,7 +6,7 @@ import { requireNativeAuth } from './auth/native.js';
 import { authorizeOperation } from './auth/operation-entries.js';
 import SimfinityError from './errors/simfinity.error.js';
 import { effectiveScalarName, isEmptinessOperator, isQueryOperator, takesListValue } from './query-operators.js';
-import { isVirtualField } from './relation-storage.js';
+import { getFieldStorageName, getListShape, isVirtualField, normalizeConnectionField } from './relation-storage.js';
 
 const invalid = reason => new SimfinityError(`Invalid updateMany option: ${reason}`, 'INVALID_SCHEMA_OPTIONS', 500);
 const unsupported = () => new SimfinityError('Expected a complete set predicate on stored scalar fields', 'UNSUPPORTED_QUERY', 400);
@@ -33,6 +33,24 @@ export const readSetOptions = options => {
 const checkLifecycle = ({ controller, gqltype }) => {
   if (controller?.onUpdating || controller?.onUpdated || controller?.onUpdateCommitted
     || gqltype.extensions.validations?.UPDATE?.length) throw invalid(`${gqltype.name} requires individual updates`);
+};
+
+// A scalar can name the same storage slot as a singular reference or
+// the child side of another type's collection. Neither is a scalar write.
+const linkNames = (types, target) => {
+  const names = new Set();
+  for (const { gqltype } of Object.values(types)) {
+    for (const field of Object.values(gqltype.getFields())) {
+      const relation = field.extensions.relation;
+      if (!relation || relation.embedded) continue;
+      const listShape = getListShape(field.type);
+      if (!listShape && gqltype === target) names.add(getFieldStorageName(field.name, field));
+      if (listShape?.itemType === target) {
+        names.add(normalizeConnectionField(target, relation.connectionField || field.name).storageFieldName);
+      }
+    }
+  }
+  return names;
 };
 
 const storageType = (type, name, hasApplicationResolver) => {
@@ -119,6 +137,8 @@ export const addSetUpdates = ({ mutation, query, adapter, options, types, update
     checkLifecycle(type);
     afterCommit.validate(type.controller, true);
     const storage = key => storageType(gqltype, key, hasApplicationResolver);
+    const links = linkNames(types, gqltype);
+    if (fields.some(key => links.has(key)) || links.has(updatedAt)) throw invalid(`${name} cannot set a relationship key`);
     const inputs = update.inputType.getFields();
     const patchType = new GraphQLInputObjectType({
       name: `${name}SetPatch`,

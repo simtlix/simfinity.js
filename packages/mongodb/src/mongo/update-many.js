@@ -26,6 +26,7 @@ export const unsupportedUpdateMany = () => new SimfinityError(
 const writablePath = (schema, name) => {
   const path = schema.path(name);
   if (!path || !['Boolean', 'String', 'Number', 'Date'].includes(path.instance) || path.options.immutable || path.castFunction()
+    || path.options.ref != null || path.options.refPath != null
     || path.getters.length || path.setters.length || path.validators.some(({ validator }) =>
       path.options.required !== true || validator !== path.requiredValidator)) throw unsupportedUpdateMany();
   return path;
@@ -57,6 +58,19 @@ export const updateMany = async (Model, type, filter, patch, session, versioned)
   if (versioned) {
     writablePath(Model.schema, 'version');
     set.version = nextVersion;
+  }
+  // Changing a model selector also retargets a reference, even when the
+  // reference value stays put. A function can depend on any record field.
+  // A subdocument can read its owner. Visit each schema path once, even
+  // in a recursive schema, without reading or traversing any documents.
+  const paths = new Set(Object.values(Model.schema.paths));
+  for (const path of paths) {
+    const { ref, refPath } = path.options;
+    if (typeof ref === 'function' || typeof refPath === 'function'
+      || (refPath && Object.hasOwn(set, refPath))) throw unsupportedUpdateMany();
+    const element = path.getEmbeddedSchemaType();
+    if (element) paths.add(element);
+    for (const nested of Object.values(path.schema?.paths ?? {})) paths.add(nested);
   }
   try {
     const { matchedCount, modifiedCount } = await Model.collection.updateMany(filter, [{ $set: set }], {

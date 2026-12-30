@@ -1,4 +1,4 @@
-import { GraphQLBoolean, GraphQLID, GraphQLObjectType, GraphQLString, graphql } from 'graphql';
+import { GraphQLBoolean, GraphQLID, GraphQLList, GraphQLObjectType, GraphQLString, graphql } from 'graphql';
 import { expect, it, vi } from 'vitest';
 import { auth, createRuntime, SimfinityError } from '@simtlix/simfinity-core';
 import { createOptimisticMemoryAdapter } from './helpers/optimistic-memory-adapter.js';
@@ -115,5 +115,31 @@ it('runs update middleware and cannot write a replacement patch', async () => {
   const { run, adapter } = fixture({ middleware });
   expect((await run(update())).errors).toHaveLength(1);
   expect(middleware).toHaveBeenCalledOnce();
+  expect(adapter.updateMany).not.toHaveBeenCalled();
+});
+
+it.each(['company', 'companyKey', 'parentKey', 'fallback'])('does not set a protected relation or link through %s', field => {
+  const adapter = createOptimisticMemoryAdapter();
+  adapter.updateMany = vi.fn();
+  const api = createRuntime(adapter);
+  const Company = new GraphQLObjectType({
+    name: 'Company', fields: () => ({
+      id: { type: GraphQLID }, name: { type: GraphQLString },
+      ...(field === 'fallback' && { fallback: { type: new GraphQLList(Contact), extensions: { readOnly: true, relation: {} } } }),
+      contacts: { type: new GraphQLList(Contact), extensions: { relation: { connectionField: 'parentKey' } } },
+    }),
+  });
+  const Contact = new GraphQLObjectType({
+    name: 'Contact', fields: {
+      id: { type: GraphQLID }, name: { type: GraphQLString },
+      company: { type: Company, extensions: { relation: { connectionField: 'companyKey' } } },
+      companyKey: { type: GraphQLString }, parentKey: { type: GraphQLString }, fallback: { type: GraphQLString },
+    },
+  });
+  api.connect(null, Company, 'company', 'companies');
+  api.connect(null, Contact, 'contact', 'contacts');
+  expect(() => api.createSchema(null, null, null, {
+    updateMany: { Contact: { fields: [field], scope: () => visible } },
+  })).toThrow(/updateMany/);
   expect(adapter.updateMany).not.toHaveBeenCalled();
 });
