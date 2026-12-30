@@ -2404,8 +2404,9 @@ type Equals<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B
 const sameOptions: Equals<CreateSchemaOptions, CoreOptions> = true;
 const exactOptions: Equals<CreateSchemaOptions, { asyncMutations?: AsyncMutationOptions; updateMany?: Record<string, UpdateManyOptions>; entityChanges?: boolean | 'typed'; includedCustomQueries?: string[] | null; transaction?: { name?: string; types: GraphQLObjectType[] } | null }> = true;
 api.createSchema(null, null, null, { asyncMutations: {
-  namespace: 'catalog', owner: ctx => ({ actorId: ctx.actor, workspaceId: ctx.workspace }),
-  context: owner => ({ actor: owner.actorId, workspace: owner.workspaceId }),
+  namespace: 'catalog', owner: ctx => ({ actorId: ctx.actor, workspaceId: ctx.workspace, tenantId: ctx.tenant }),
+  context: owner => ({ actor: owner.actorId, workspace: owner.workspaceId, tenant: owner.tenantId }),
+  maxActive: 8, onActiveChange: count => void count.toFixed(), onError: ({ errorCode }) => void errorCode.toLowerCase(),
 } });
 // @ts-expect-error An actor without a workspace cannot own a job.
 api.createSchema(null, null, null, { asyncMutations: { namespace: 'catalog', owner: () => ({ actorId: 'a' }), context: () => ({}) } });
@@ -2608,6 +2609,8 @@ declare const relation: Descriptor.ClientDescriptorRelation;
 declare const machine: Descriptor.ClientDescriptorStateMachine;
 declare const operation: Descriptor.ClientDescriptorOperation;
 const transactionOperation: Descriptor.ClientDescriptorOperation['operation'] = 'transaction';
+const nativeOperations: Descriptor.ClientDescriptorOperation['operation'][] = ['mutationJob', 'asyncMutation', 'updateMany'];
+const sourceRoot: string | undefined = operation.source;
 declare const input: Descriptor.ClientDescriptorInputValue;
 declare const type: Descriptor.ClientDescriptorType;
 const isOneOf: boolean | undefined = type.isOneOf;
@@ -2622,7 +2625,7 @@ createClientDescriptorHandler(schema, { authorize: 'public', cacheControl: 'publ
 declare const request: Descriptor.DescriptorRequest;
 declare const response: Descriptor.DescriptorResponse;
 void handler(request, response);
-void [keys, version, name, usage, relation, machine, operation, transactionOperation, input, type, isOneOf, options];`;
+void [keys, version, name, usage, relation, machine, operation, transactionOperation, nativeOperations, sourceRoot, input, type, isOneOf, options];`;
 
 const cases = [
   {

@@ -915,6 +915,23 @@ const hasArg = (field, name) => (field.args || []).some((arg) => arg.name === na
 // A named view's root field: core marks it with extensions.simfinityQuery.view (see buildViewField in core's runtime.js).
 const isViewField = (field) => Boolean(field.extensions && field.extensions.simfinityQuery && field.extensions.simfinityQuery.view);
 
+// Job handles, receipts and set results are not the entities being changed.
+// Publishing them as custom tools would evade the original name and type
+// filters. SDL and introspection drop extensions, so recognize the generated
+// signatures even without descriptions or a matching synchronous root.
+const isJobOrSetRoot = (kind, fieldName, field) => {
+  const result = getNamedType(field.type).name;
+  const extensions = field.extensions;
+  if (kind === 'query') {
+    return extensions?.simfinityMutationJob === true
+      || (fieldName === 'mutationJob' && result === 'MutationJob' && hasArg(field, 'jobId'));
+  }
+  if (extensions?.simfinityAsync?.source) return true;
+  if (extensions?.simfinityMutation) return extensions.simfinityMutation.operation === 'update_many';
+  return (fieldName.endsWith('Async') && result === 'MutationJobHandle')
+    || (fieldName.startsWith('updateMany') && result === 'UpdateManyResult' && hasArg(field, 'where') && hasArg(field, 'patch'));
+};
+
 // Operation names core stamps on generated mutation fields
 // (extensions.simfinityMutation.operation; see buildMutation in core's runtime.js).
 const MUTATION_OPERATIONS = Object.assign(Object.create(null), {
@@ -3276,6 +3293,7 @@ const buildToolDefinitions = (schema, options = {}, limits = {}) => {
       return;
     }
     for (const [fieldName, field] of Object.entries(rootType.getFields())) {
+      if (isJobOrSetRoot(kind, fieldName, field)) continue;
       const toolName = `${toolNamePrefix}${fieldName}`;
       const op = classifyOperation(kind, fieldName, field, kind === 'mutation' ? rootType : undefined);
       // Core's generated transaction field, and any mutation shaped like it, is never a custom tool; only
@@ -3528,12 +3546,14 @@ const prepareMCPTools = (schema, options = {}) => {
 
 /**
  * Generate MCP tool definitions and an executor from a Simfinity-generated
- * GraphQLSchema. Every root Query and Mutation field becomes a tool whose name
+ * GraphQLSchema. Each eligible root Query and Mutation field becomes a tool whose name
  * matches the GraphQL field name (e.g. `addbook`, `books`, `process_order`),
  * optionally prefixed via `toolNamePrefix`. Each tool carries a `title`, an
  * actionable `description` (reusing GraphQL type descriptions), an
  * `inputSchema`, an `outputSchema` and behavioral `annotations` (see
  * {@link classifyOperation} and {@link buildAnnotations}).
+ *
+ * Generated job submissions, mutationJob and set updates stay GraphQL-only.
  *
  * Virtual fields (core's `extensions.virtual`) are read through their type's
  * tools. A virtual field with a required argument that has no default is

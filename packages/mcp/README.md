@@ -7,7 +7,9 @@
 [![License](https://img.shields.io/npm/l/@simtlix/simfinity-mcp.svg)](https://github.com/simtlix/simfinity.js/blob/master/LICENSE)
 [![Documentation](https://img.shields.io/badge/docs-simtlix.github.io-2563eb.svg)](https://simtlix.github.io/simfinity.js/)
 
-**MCP tools for AI agents, generated from a [Simfinity.js](https://simtlix.github.io/simfinity.js/) GraphQL schema.** Each root query and mutation of the schema becomes a tool with a generated input schema and description. Tools run through GraphQL, so your authorization, scopes and validation still apply. It is database-independent and works with MongoDB and PostgreSQL schemas alike.
+**MCP tools for AI agents, generated from a [Simfinity.js](https://simtlix.github.io/simfinity.js/) GraphQL schema.** Each eligible root query and mutation becomes a tool with a generated input schema and description. Tools run through GraphQL, so your authorization, scopes and validation still apply. It is database-independent and works with MongoDB and PostgreSQL schemas alike.
+
+In source after 3.24.0, generated asynchronous submissions, `mutationJob` and scoped set updates stay GraphQL-only. Upgrade remote MCP servers before enabling these schema options or use an explicit allowlist of existing tools.
 
 **[Documentation](https://simtlix.github.io/simfinity.js/)** ·
 **[MCP guide](https://simtlix.github.io/simfinity.js/guide/mcp.html)** ·
