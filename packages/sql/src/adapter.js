@@ -222,7 +222,7 @@ export const createSQLAdapter = (sourcePlugin) => {
         adapter.mutationJobs = (list) => {
           adapter.assertTransactionModels(list);
           return {
-            create: safe(async (job) => { await executeJob({ kind: 'create', job }); }),
+            create: safe(async (job) => (await executeJob({ kind: 'create', job })).rows.length === 1),
             get: safe(async (key) => (await executeJob({ kind: 'get', key })).rows[0]?.job ?? null),
             replace: safe(async (job, expectedStatus, session) => {
               const { rows } = await executeJob({ kind: 'replace', job, expectedStatus }, session);

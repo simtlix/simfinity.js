@@ -34,8 +34,8 @@ describe.skipIf(!uri)('PostgreSQL native mutation jobs', () => {
   it('persists ownership and uses a compare-and-set for every state change', async () => {
     const { adapter, jobs } = setup();
     await adapter.initialize({ mode: 'validate' });
-    await jobs.create(pending);
-    await expect(jobs.create(pending)).rejects.toMatchObject({ extensions: { code: 'DUPLICATE_KEY' } });
+    expect(await jobs.create(pending)).toBe(true);
+    expect(await jobs.create(pending)).toBe(false);
     for (const field of ['jobId', 'namespace', 'workspaceId', 'actorId']) {
       const other = { ...key, [field]: field === 'jobId' ? randomUUID() : key[field].toUpperCase() };
       expect(await jobs.get(other)).toBeNull();
@@ -47,6 +47,48 @@ describe.skipIf(!uri)('PostgreSQL native mutation jobs', () => {
     expect(await jobs.get(key)).toEqual(pending);
     expect((await Promise.all([jobs.replace(active, 'PENDING'), jobs.replace(active, 'PENDING')])).sort()).toEqual([false, true]);
     expect(await jobs.get(key)).toEqual(active);
+  });
+
+  it('only one concurrent submission creates a job and a retry cannot replace it', async () => {
+    const { adapter, jobs } = setup();
+    await adapter.initialize({ mode: 'validate' });
+    const job = { ...pending, jobId: randomUUID() };
+    const contenders = Array.from({ length: 12 }, (_, index) => ({
+      ...job, tenantId: 'north', runId: randomUUID(), requestHash: String(index),
+    }));
+    const created = await Promise.all(contenders.map(candidate => jobs.create(candidate)));
+    expect(created.filter(Boolean)).toHaveLength(1);
+    const winner = contenders[created.indexOf(true)];
+    expect(await jobs.get(winner)).toEqual(winner);
+    expect(await jobs.replace({ ...winner, status: 'RUNNING', runId: randomUUID() }, 'PENDING')).toBe(false);
+    const running = { ...winner, status: 'RUNNING' };
+    expect(await jobs.replace(running, 'PENDING')).toBe(true);
+    expect(await jobs.create(winner)).toBe(false);
+    expect(await jobs.get(winner)).toEqual(running);
+  });
+
+  it('requires the same tenant, including absence, for reads and transitions', async () => {
+    const { adapter, jobs } = setup();
+    await adapter.initialize({ mode: 'validate' });
+    const job = { ...pending, jobId: randomUUID() };
+    const owned = { ...job, tenantId: 'north' };
+    await jobs.create(owned);
+    for (const other of [job, { ...job, tenantId: 'NORTH' }]) {
+      expect(await jobs.get(other)).toBeNull();
+      expect(await jobs.replace({ ...other, status: 'RUNNING' }, 'PENDING')).toBe(false);
+    }
+    expect(await jobs.get(owned)).toEqual(owned);
+    const unscoped = { ...job, jobId: randomUUID() };
+    await jobs.create(unscoped);
+    const other = { ...unscoped, tenantId: 'north' };
+    expect(await jobs.get(other)).toBeNull();
+    expect(await jobs.replace({ ...other, status: 'RUNNING' }, 'PENDING')).toBe(false);
+    expect(await jobs.get(unscoped)).toEqual(unscoped);
+    const invalid = { extensions: { code: 'INVALID_RECORD_OPERATION' } };
+    for (const tenantId of [null, '', { bad: true }]) {
+      await expect(jobs.get({ ...unscoped, tenantId })).rejects.toMatchObject(invalid);
+    }
+    await expect(jobs.replace({ ...unscoped, runId: undefined }, 'PENDING')).rejects.toMatchObject(invalid);
   });
 
   it('commits status with the business write, or rolls both back', async () => {

@@ -81,7 +81,7 @@ const publisher = (config) => {
 
 // Pick only actual generated lists of this schema. The sort applies id path authorization even
 // on an empty list. A masked, custom or non-queryable identity cannot prove membership.
-const listDocuments = (query, hasResolver) => {
+export const listDocuments = (query, hasResolver) => {
   const lists = new Map();
   for (const field of Object.values(query.getFields())) {
     const marker = field.extensions?.simfinityQuery;
@@ -103,7 +103,7 @@ const listDocuments = (query, hasResolver) => {
 const probes = new WeakMap();
 export const changeProbe = info => probes.get(info?.operation);
 
-const checkList = async (schema, document, contextValue, candidate, typed) => {
+export const checkList = async (schema, document, contextValue, candidate, typed) => {
   const operation = { ...document.definitions[0] };
   let checked = false;
   let row;

@@ -501,6 +501,8 @@ export interface MutationLimitsOptions {
 }
 
 export interface MutationJobOwner {
+  /** Include whenever the workspace or actor IDs are tenant-relative. */
+  tenantId?: string;
   actorId: string;
   workspaceId: string;
 }
@@ -512,6 +514,17 @@ export interface AsyncMutationOptions {
   /** Rebuild authority for this operation without retaining the submitting request. */
   context(owner: MutationJobOwner): any;
   dispose?(context: any): void | Promise<void>;
+  /** Maximum outstanding submissions on this schema, through disposal. */
+  maxActive?: number;
+  onActiveChange?(count: number): void;
+  /** A sanitized summary only. No input, cause, error message or actor. */
+  onError?(summary: Readonly<{
+    jobId: string;
+    operation: string;
+    phase: 'execute' | 'dispose' | 'persistence' | 'activity';
+    errorCode: string;
+    operationIndex?: number;
+  }>): void | Promise<void>;
 }
 
 export interface MutationJobKey extends MutationJobOwner {
@@ -522,6 +535,10 @@ export interface MutationJobKey extends MutationJobOwner {
 /** Internal receipt stored by an adapter. The public query projects only safe fields. */
 export interface MutationJob extends MutationJobKey {
   runId: string;
+  createdAt: string;
+  finishedAt?: string;
+  requestHash?: string;
+  results?: Array<{ operationIndex: number; operation: string; typeName: string; id: string | null }>;
   operation: string;
   status: 'PENDING' | 'RUNNING' | 'SUCCEEDED' | 'FAILED';
   total: number;
@@ -852,12 +869,16 @@ export interface DatabaseAdapter<Model = any, Session = any> {
    * type here may not have it yet; `describeModels(registrations)` describes it either way.
    */
   prepare?(registrations: RuntimeRegistration<Model, Session>[], options: { createCollection: boolean; mutationJobs?: true }): void;
+  /** Optional schema-time eligibility check for assignment and managed paths. */
+  assertUpdateManyModel?(model: Model, type: GraphQLObjectType, fields: readonly string[], options: { versioned: boolean }): void;
   /** A single scoped set write inside the active transaction. Never drop a predicate. */
   updateMany?(model: Model, type: GraphQLObjectType, args: Record<string, any>, patch: Record<string, any>,
     session: Session, options: { versioned: boolean }): Promise<UpdateManyResult>;
   /** The success CAS must commit in the supplied business session. */
   mutationJobs?(models: Model[]): {
-    create(job: MutationJob): Promise<void>;
+    /** Atomically insert. Return false only if this job ID already exists. */
+    create(job: MutationJob): Promise<boolean>;
+    isDuplicateKey?(error: unknown): boolean;
     get(key: MutationJobKey): Promise<MutationJob | null>;
     replace(job: MutationJob, expectedStatus: MutationJob['status'], session?: Session): Promise<boolean>;
   };

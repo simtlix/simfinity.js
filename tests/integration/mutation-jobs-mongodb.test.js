@@ -60,8 +60,8 @@ describe.skipIf(!uri)('MongoDB mutation job persistence', () => {
 
   test('only a matching owner, namespace, job and prior state can read or move a persisted job', async () => {
     const job = pending();
-    await store().create(job);
-    await expect(store().create(job)).rejects.toMatchObject({ code: 11000 });
+    expect(await store().create(job)).toBe(true);
+    expect(await store().create(job)).toBe(false);
     for (const field of ['actorId', 'workspaceId', 'namespace', 'jobId']) {
       const wrong = { ...job, [field]: field === 'jobId' ? randomUUID() : job[field].toUpperCase() };
       expect(await store().get(wrong)).toBeNull();
@@ -73,6 +73,46 @@ describe.skipIf(!uri)('MongoDB mutation job persistence', () => {
     const races = await Promise.all([store().replace(running, 'PENDING'), store().replace(running, 'PENDING')]);
     expect(races.sort()).toEqual([false, true]);
     expect(await store().get(job)).toEqual(running);
+  });
+
+  test('only one concurrent submission creates a job and a retry cannot replace it', async () => {
+    const jobs = store();
+    const job = pending();
+    const contenders = Array.from({ length: 12 }, (_, index) => ({
+      ...job, tenantId: 'north', runId: randomUUID(), requestHash: String(index),
+    }));
+    const created = await Promise.all(contenders.map(candidate => jobs.create(candidate)));
+    expect(created.filter(Boolean)).toHaveLength(1);
+    const winner = contenders[created.indexOf(true)];
+    expect(await jobs.get(winner)).toEqual(winner);
+    expect(await jobs.replace({ ...winner, status: 'RUNNING', runId: randomUUID() }, 'PENDING')).toBe(false);
+    const running = { ...winner, status: 'RUNNING' };
+    expect(await jobs.replace(running, 'PENDING')).toBe(true);
+    expect(await jobs.create(winner)).toBe(false);
+    expect(await jobs.get(winner)).toEqual(running);
+  });
+
+  test('requires the same tenant, including absence, for reads and transitions', async () => {
+    const jobs = store();
+    const job = pending();
+    const owned = { ...job, tenantId: 'north' };
+    await jobs.create(owned);
+    for (const other of [job, { ...job, tenantId: 'NORTH' }]) {
+      expect(await jobs.get(other)).toBeNull();
+      expect(await jobs.replace({ ...other, status: 'RUNNING' }, 'PENDING')).toBe(false);
+    }
+    expect(await jobs.get(owned)).toEqual(owned);
+    const unscoped = { ...job, jobId: randomUUID() };
+    await jobs.create(unscoped);
+    const other = { ...unscoped, tenantId: 'north' };
+    expect(await jobs.get(other)).toBeNull();
+    expect(await jobs.replace({ ...other, status: 'RUNNING' }, 'PENDING')).toBe(false);
+    expect(await jobs.get(unscoped)).toEqual(unscoped);
+    const invalid = { extensions: { code: 'INVALID_RECORD_OPERATION' } };
+    for (const tenantId of [null, '', { bad: true }]) {
+      await expect(jobs.get({ ...unscoped, tenantId })).rejects.toMatchObject(invalid);
+    }
+    await expect(jobs.replace({ ...unscoped, runId: undefined }, 'PENDING')).rejects.toMatchObject(invalid);
   });
 
   test('the terminal status and the business operation share one commit, including on rollback', async () => {

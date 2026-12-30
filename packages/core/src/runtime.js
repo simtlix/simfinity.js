@@ -9,7 +9,7 @@ import {
 import { changeProbe, createEntityChanges } from './entity-changes.js';
 import { registerChangeFields } from './auth/entity-changes.js';
 import { addSetUpdates, readSetOptions } from './update-many.js';
-import { addAsyncMutations, readAsyncOptions } from './async-mutations.js';
+import { addAsyncMutations, AsyncOperationFailure, readAsyncOptions } from './async-mutations.js';
 import { createAfterCommit } from './after-commit.js';
 import {
   GraphQLObjectType, GraphQLString, GraphQLID, GraphQLSchema, GraphQLList,
@@ -2124,7 +2124,7 @@ const executeOperation = (Model, gqltype, controller, args, operation, actionFie
     async (mySession) => {
       const result = await runOperation({ Model, gqltype, controller }, operation, nextInput(), mySession, context,
         actionField, actionName);
-      if (finish) await finish(mySession);
+      if (finish) await finish(mySession, result);
       return result;
     },
     Model,
@@ -3281,6 +3281,9 @@ const buildRegisteredOperationField = (entry, registration, operation) => {
   return field;
 };
 
+// GraphQL supplies four resolver arguments. Only a generated async sibling
+// passes a fifth, finish(session, result), to record success in the same
+// transaction as the write. On retries only the committing attempt survives.
 // Every generated mutation field carries extensions.simfinityMutation with its operation (and, for
 // a state-machine action, the action and its from/to states), so tools such as the MCP package can
 // classify it without guessing from its name. Extensions do not appear in SDL or introspection.
@@ -4496,7 +4499,9 @@ const executeTransaction = async (transactionState, operationList, parent, conte
         }
         results.push(item);
       }
-      if (finish) await finish(session);
+      if (finish) await finish(session, results.map((item, index) => ({
+        operation: steps[index].key, record: item[steps[index].key],
+      })));
       return results;
     } finally {
       detachExecutionState(session, state);
@@ -4506,8 +4511,9 @@ const executeTransaction = async (transactionState, operationList, parent, conte
     return await adapter.withTransaction(null, runAttempt, steps[0].entry.type.model);
   } catch (error) {
     const { failure } = attempts.at(-1) ?? {};
-    throw failure && reachesOperationError(error, failure.error)
-      ? decorateOperationError(error, failure.operationIndex, failure.operation) : error;
+    if (!failure || !reachesOperationError(error, failure.error)) throw error;
+    if (finish) throw new AsyncOperationFailure(error, failure.operationIndex);
+    throw decorateOperationError(error, failure.operationIndex, failure.operation);
   }
 };
 
@@ -4740,7 +4746,7 @@ const createSchema = (includedQueryTypes, includedMutationTypes, includedCustomM
   });
   if (asyncMutations) {
     const models = Object.values(typesDict.types).map(type => type.model).filter(Boolean);
-    ({ query, mutation } = addAsyncMutations({ query, mutation, adapter, models, options: asyncMutations }));
+    ({ query, mutation } = addAsyncMutations({ query, mutation, adapter, models, options: asyncMutations, hasApplicationResolver, classifyThrown }));
   }
   const subscription = entityChanges && buildSubscription(query, mutation, changeFields);
   const schema = constructSchema(query, mutation, reserveVersionNames, subscription);

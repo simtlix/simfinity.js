@@ -11,9 +11,17 @@ const token = value => {
   }
   return value;
 };
-const selector = ({ jobId, namespace, actorId, workspaceId }) => ({
+const ownerKey = ({ jobId, namespace, actorId, workspaceId, tenantId }) => ({
   _id: token(jobId), namespace: token(namespace), actorId: token(actorId), workspaceId: token(workspaceId),
+  ...(tenantId !== undefined && { tenantId: token(tenantId) }),
 });
+// A deployment with no tenant may only read or change its own unpartitioned receipts.
+const selector = key => ({ ...ownerKey(key), ...(key.tenantId === undefined && { tenantId: { $exists: false } }) });
+const receipt = job => {
+  const value = { ...job, ...ownerKey(job), runId: token(job.runId) };
+  if (value.tenantId === undefined) delete value.tenantId;
+  return value;
+};
 
 export const mutationJobs = (models) => {
   const connection = models[0]?.db;
@@ -27,8 +35,15 @@ export const mutationJobs = (models) => {
   // A schema may precede connection. No writes or DDL until the first submission.
   const collection = () => connection.db.collection(COLLECTION);
   return {
+    isDuplicateKey: error => error?.name === 'MongoServerError' && error.code === 11000,
     async create(job) {
-      await collection().insertOne({ ...job, ...selector(job) }, standalone);
+      try {
+        await collection().insertOne(receipt(job), standalone);
+        return true;
+      } catch (error) {
+        if (error.code === 11000 && error.keyPattern?._id === 1) return false;
+        throw error;
+      }
     },
     async get(key) {
       return collection().findOne(selector(key), { projection: { _id: 0 }, collation, readPreference: 'primary' });
@@ -38,7 +53,8 @@ export const mutationJobs = (models) => {
         throw new SimfinityError('Expected an active transaction on the mutation job database', 'ACTIVE_TRANSACTION_REQUIRED', 400);
       }
       const result = await collection().replaceOne(
-        { ...selector(job), status: token(expectedStatus) }, { ...job }, { collation, ...(session ? { session } : standalone) },
+        { ...selector(job), runId: token(job.runId), status: token(expectedStatus) }, receipt(job),
+        { collation, ...(session ? { session } : standalone) },
       );
       return result.matchedCount === 1;
     },

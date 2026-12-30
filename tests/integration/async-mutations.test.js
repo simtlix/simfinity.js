@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import { GraphQLEnumType, GraphQLID, GraphQLObjectType, GraphQLString, graphql } from 'graphql';
 import mongoose from 'mongoose';
@@ -23,6 +25,7 @@ for (const mode of ['mongo', 'mongo-transactional', 'postgres']) {
       onDeleteCommitted: () => { committed.push('delete'); },
     };
     let allowed = true;
+    const errors = [];
     let connection;
     let pool;
     let schema;
@@ -62,11 +65,12 @@ for (const mode of ['mongo', 'mongo-transactional', 'postgres']) {
         transaction: { types: [Item] },
         asyncMutations: {
           namespace,
+          onError: summary => errors.push(summary),
           owner: ctx => ({ actorId: ctx.id, workspaceId: ctx.space }),
           context: owner => ({ id: owner.actorId, space: owner.workspaceId, allowed }),
         },
       });
-      auth.createAuthPlugin({ Mutation: { additem: (_, args, context) => context.allowed } }, {
+      auth.createAuthPlugin({ WorkItem: { id: (_, args, ctx) => !ctx.denied }, Mutation: { additem: (_, args, context) => context.allowed } }, {
         defaultPolicy: 'ALLOW',
       }).onSchemaChange({ schema });
       if (sql) await api.initializeDatabase();
@@ -77,7 +81,7 @@ for (const mode of ['mongo', 'mongo-transactional', 'postgres']) {
     }, 30000);
 
     beforeEach(async () => {
-      committed.length = events.length = 0;
+      committed.length = events.length = errors.length = 0;
       if (sql) await pool.query(`TRUNCATE "${namespace}"."WorkItem" CASCADE`);
       else await connection.model('WorkItem').deleteMany({});
     });
@@ -85,6 +89,89 @@ for (const mode of ['mongo', 'mongo-transactional', 'postgres']) {
     afterAll(async () => {
       if (connection) { await connection.dropDatabase(); await connection.close(); }
       if (pool) { await pool.query(`DROP SCHEMA IF EXISTS "${namespace}" CASCADE`); await pool.end(); }
+    });
+
+    test('persists public errors and metadata without exposing values from drivers or domain hooks', async () => {
+      if (sql) await pool.query(`CREATE UNIQUE INDEX unique_name ON "${namespace}"."WorkItem" (name)`);
+      else await connection.model('WorkItem').collection.createIndex({ name: 1 }, { unique: true });
+      controller.onSaving = (row, args) => {
+        if (args.name === 'invalid') throw Object.assign(new Error('protected VAT number'), {
+          extensions: { code: 'INVALID_VAT', status: 400 },
+        });
+      };
+      try {
+        const command = 'additemAsync(input:{name:"unique-value"})';
+        await waitFor(await submit(command), { status: 'SUCCEEDED' });
+        await waitFor(await submit(command), { status: 'FAILED', errorCode: 'DUPLICATE_KEY' });
+        for (const mutation of ['additemAsync(input:{name:"invalid"})', 'transactionAsync(operations:[{additem:{name:"invalid"}}])']) {
+          await waitFor(await submit(mutation), { status: 'FAILED', errorCode: 'INVALID_VAT' });
+        }
+        expect(errors.map(x => x.errorCode)).toEqual(['DUPLICATE_KEY', 'INVALID_VAT', 'INVALID_VAT']);
+        expect(JSON.stringify(errors)).not.toMatch(/protected|unique-value|stack/);
+      } finally {
+        delete controller.onSaving;
+        if (sql) await pool.query(`DROP INDEX "${namespace}".unique_name`);
+        else await connection.model('WorkItem').collection.dropIndex('name_1');
+      }
+    });
+
+    test('concurrent retries recover a single receipt and the current read policy governs its top-level IDs', async () => {
+      const key = randomUUID();
+      const command = `transactionAsync(idempotencyKey:"${key}",operations:[{additem:{name:"one"}},{additem:{name:"two"}}])`;
+      const ids = await Promise.all(Array.from({ length: 8 }, () => submit(command)));
+      expect(new Set(ids).size).toBe(1);
+      const [jobId] = ids;
+      await waitFor(jobId, { status: 'SUCCEEDED', committed: 2 });
+      const query = `{mutationJob(jobId:"${jobId}"){ createdAt finishedAt results { id operationIndex operation } }}`;
+      const receipt = await run(query);
+      expect(Date.parse(receipt.finishedAt)).toBeGreaterThanOrEqual(Date.parse(receipt.createdAt));
+      const byName = (await rows()).sort((a, b) => a.name.localeCompare(b.name));
+      expect(byName).toHaveLength(2);
+      expect(receipt.results).toEqual(byName.map(({ id }, operationIndex) => ({ id, operation: 'additem', operationIndex })));
+      expect(await submit(command)).toBe(jobId);
+      expect((await run(query, { ...actor, denied: true })).results.map(x => x.id)).toEqual([null, null]);
+      expect(await run(query, { ...actor, space: 'another' })).toBeNull();
+      const gone = await submit(`deleteitemAsync(id:"${byName[0].id}", version:1)`);
+      await waitFor(gone, { status: 'SUCCEEDED', committed: 1 });
+      await waitFor(await submit(`deleteitemAsync(id:"${byName[0].id}", version:1)`), { status: 'SUCCEEDED', committed: 0 });
+      expect((await run(query)).results.map(x => x.id)).toEqual([null, byName[1].id]);
+      expect((await run(query.replace(jobId, gone))).results).toEqual([{ id: null, operationIndex: 0, operation: 'deleteitem' }]);
+    });
+
+    test('recovers an accepted job after an HTTP response is lost without a second insert', async () => {
+      const key = randomUUID();
+      let accepted;
+      const server = createServer(async (request, response) => {
+        let body = '';
+        for await (const chunk of request) body += chunk;
+        const { query: source } = JSON.parse(body);
+        const result = await graphql({ schema, source, contextValue: actor });
+        if (!accepted) {
+          accepted = result;
+          response.destroy();
+          return;
+        }
+        response.end(JSON.stringify(result));
+      });
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      const post = title => fetch(`http://127.0.0.1:${server.address().port}/graphql`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ query: `mutation {additemAsync(idempotencyKey:"${key}", input:{name:"${title}"}){jobId}}` }),
+      }).then(response => response.json());
+      try {
+        await expect(post('once')).rejects.toThrow();
+        expect(accepted.errors).toBeUndefined();
+        const retry = await post('once');
+        expect(retry).toEqual(accepted);
+        const { jobId } = retry.data.additemAsync;
+        await waitFor(jobId, { status: 'SUCCEEDED', committed: 1 });
+        expect((await post('other')).errors[0].extensions.code).toBe('IDEMPOTENCY_CONFLICT');
+        expect(await rows()).toEqual([{ name: 'once', id: expect.any(String), version: 1 }]);
+      } finally {
+        server.close();
+        server.closeAllConnections();
+      }
     });
 
     test('returns a private handle before commit and publishes only once the write is visible', async () => {
@@ -127,7 +214,7 @@ for (const mode of ['mongo', 'mongo-transactional', 'postgres']) {
 
     test('counts committed transaction entries and rolls the entire next transaction back on a stale revision', async () => {
       const { id } = await run('mutation { additem(input:{name:"initial"}) { id version } }');
-      committed.length = events.length = 0;
+      committed.length = events.length = errors.length = 0;
       const submitTransaction = version => submit(`transactionAsync(operations:[
         {additem:{name:"addition"}}, {updateitem:{id:"${id}", version:${version}, name:"revision"}}
       ])`);

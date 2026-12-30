@@ -1,17 +1,22 @@
+import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { GraphQLID, GraphQLObjectType, GraphQLSchema, GraphQLString, graphql } from 'graphql';
+import { GraphQLError, GraphQLID, GraphQLObjectType, GraphQLSchema, GraphQLString, graphql } from 'graphql';
 import { expect, it, vi } from 'vitest';
-import { auth, createRuntime } from '@simtlix/simfinity-core';
+import { auth, createRuntime, SimfinityError } from '@simtlix/simfinity-core';
 import { createOptimisticMemoryAdapter } from './helpers/optimistic-memory-adapter.js';
 
 const owner = ({ actorId, workspaceId }) => ({ actorId, workspaceId });
 const actor = { actorId: 'a', workspaceId: 'w', token: 'secret' };
 const add = 'mutation { additemAsync(input:{title:"private"}) {jobId} }';
-const fixture = ({ plugin = true, context = owner, permissions = {}, hooks, dispose, enabled = true } = {}) => {
+const fixture = ({ plugin = true, context = owner, permissions = {}, hooks, middleware, dispose, enabled = true, settings = {} } = {}) => {
   const adapter = createOptimisticMemoryAdapter();
   const jobs = new Map();
   const store = {
-    async create(job) { jobs.set(job.jobId, job); },
+    async create(job) {
+      if (jobs.has(job.jobId)) return false;
+      jobs.set(job.jobId, job);
+      return true;
+    },
     async get(key) {
       const job = jobs.get(key.jobId);
       return Object.entries(key).every(([name, value]) => job?.[name] === value) ? job : null;
@@ -24,10 +29,11 @@ const fixture = ({ plugin = true, context = owner, permissions = {}, hooks, disp
   };
   adapter.mutationJobs = () => store;
   const api = createRuntime(adapter);
+  if (middleware) api.use(middleware);
   const Item = new GraphQLObjectType({ name: 'Item', fields: { id: { type: GraphQLID }, title: { type: GraphQLString } } });
   api.connect(null, Item, 'item', 'items', hooks);
   const options = { transaction: { types: [Item] } };
-  if (enabled) options.asyncMutations = { namespace: 'unit', owner, context, dispose };
+  if (enabled) options.asyncMutations = { namespace: 'unit', owner, context, dispose, ...settings };
   const schema = api.createSchema(null, null, null, options);
   if (plugin) auth.createAuthPlugin(permissions, { defaultPolicy: 'ALLOW' }).onSchemaChange({ schema });
   const call = (source, contextValue = actor) => graphql({ schema, source, contextValue });
@@ -181,4 +187,194 @@ it.each(['PENDING', 'RUNNING'])('does not misclassify a %s receipt read across c
   };
   expect((await read(jobId)).status).toBe(status);
   expect(await read(jobId)).toMatchObject({ status: 'SUCCEEDED', committed: 1 });
+});
+
+it.each([
+  ['INVALID_VAT', 400, 'INVALID_VAT'], ['DUPLICATE_KEY', 409, 'DUPLICATE_KEY'],
+  ['VAT=private', 400, 'MUTATION_FAILED'], ['SENSITIVE', 500, 'MUTATION_FAILED'],
+  ['A'.repeat(65), 400, 'MUTATION_FAILED'], ['INVALID_VAT', undefined, 'MUTATION_FAILED'],
+])('reports only safe public error codes for %s %s', async (code, status, expected) => {
+  const onError = vi.fn();
+  const { call, read, jobs } = fixture({ hooks: { onSaving() {
+    throw Object.assign(new Error('private data'), { extensions: { code, status, details: 'secret' } });
+  } }, settings: { onError } });
+  const { jobId } = (await call(add)).data.additemAsync;
+  await vi.waitFor(async () => expect(await read(jobId)).toMatchObject({ status: 'FAILED', errorCode: expected }));
+  expect(onError).toHaveBeenCalledWith({ jobId, operation: 'additem', phase: 'execute', errorCode: expected });
+  expect(JSON.stringify([jobs.get(jobId), onError.mock.calls])).not.toMatch(/secret|private|stack|SENSITIVE/);
+});
+
+it('keeps an indexed public transaction error and logs a safe summary if the reporter fails', async () => {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const { call, read } = fixture({
+      hooks: { onSaving() { throw new SimfinityError('secret', 'INVALID_VAT', 422); } },
+      settings: { onError: async () => { throw new Error('more secret data'); } },
+    });
+    const { jobId } = (await call('mutation {transactionAsync(operations:[{additem:{title:"private"}}]) {jobId}}')).data.transactionAsync;
+    await vi.waitFor(async () => expect(await read(jobId)).toMatchObject({ errorCode: 'INVALID_VAT', operationIndex: 0 }));
+    expect(JSON.stringify(log.mock.calls)).toContain('INVALID_VAT');
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/secret|private|stack/);
+  } finally { log.mockRestore(); }
+});
+
+it('a delayed pending job is still pending to an observer and the poll cannot cancel it', async () => {
+  const { call, jobs, read, store } = fixture();
+  const other = fixture();
+  other.store.get = store.get;
+  const jobId = randomUUID();
+  jobs.set(jobId, { jobId, namespace: 'unit', runId: randomUUID(), ...owner(actor),
+    status: 'PENDING', operation: 'additem', committed: 0, total: 1 });
+  expect(await other.read(jobId)).toMatchObject({ status: 'PENDING', committed: 0 });
+  expect(await read(jobId)).toMatchObject({ status: 'PENDING' });
+  expect((await call(add)).errors).toBeUndefined();
+});
+
+it('checks the pending claim before running and snapshots shared GraphQL inputs', async () => {
+  const saved = [];
+  const f = fixture({ hooks: { onSaved(row) { saved.push(row.title); } } });
+  const original = f.store.replace.getMockImplementation();
+  f.store.replace.mockImplementationOnce(() => false);
+  await f.call(add);
+  await vi.waitFor(() => expect(f.store.replace).toHaveBeenCalled());
+  expect(saved).toEqual([]);
+  f.store.replace.mockImplementation(original);
+  const mutable = { title: 'original' };
+  const { data } = await graphql({ schema: f.schema, source: 'mutation($input: ItemInput!) { additemAsync(input:$input){jobId} }',
+    variableValues: { input: mutable }, contextValue: actor });
+  mutable.title = 'changed';
+  await vi.waitFor(async () => expect(await f.read(data.additemAsync.jobId)).toMatchObject({ status: 'SUCCEEDED' }));
+  expect(saved).toEqual(['original']);
+});
+
+const retry = (key, title = 'text') => `mutation { additemAsync(input:{title:"${title}"}, idempotencyKey:"${key}") {jobId} }`;
+
+it('atomically deduplicates equal submissions, distinguishes owners and rejects a changed operation or input', async () => {
+  const key = randomUUID();
+  const tenantOwner = ctx => ({ ...owner(ctx), tenantId: ctx.tenantId });
+  const f = fixture({ settings: { owner: tenantOwner, context: tenantOwner } });
+  const first = { ...actor, tenantId: 'north' };
+  const attempts = await Promise.all(Array.from({ length: 12 }, () => f.call(retry(key), first)));
+  expect(attempts[0].errors).toBeUndefined();
+  const ids = new Set(attempts.map(result => result.data.additemAsync.jobId));
+  expect(ids.size).toBe(1);
+  const [id] = ids;
+  await vi.waitFor(async () => expect(await f.read(id, first)).toMatchObject({ status: 'SUCCEEDED', committed: 1 }));
+  expect(f.adapter.stored('Item', '1001')).toBeNull();
+  for (const attempt of [retry(key, 'different'), `mutation { deleteitemAsync(id:"1000",idempotencyKey:"${key}") {jobId} }`]) {
+    const result = await f.call(attempt, first);
+    expect(result.errors[0].extensions.code).toBe('IDEMPOTENCY_CONFLICT');
+    expect(JSON.stringify(result)).not.toContain('different');
+  }
+  for (const ctx of [{ ...first, actorId: 'b' }, { ...first, tenantId: 'south' }, { ...first, workspaceId: 'other' }]) {
+    expect(await f.read(id, ctx)).toBeNull();
+    const next = await f.call(retry(key), ctx);
+    expect(next.data.additemAsync.jobId).not.toBe(id);
+  }
+  expect(await f.read(id, actor)).toBeNull();
+  const content = JSON.stringify([...f.jobs.values()]);
+  expect(content).not.toContain(key);
+  expect(content).not.toMatch(/secret|text/);
+});
+
+it('limits admissions, reports outstanding work through cleanup and timestamps the receipt', async () => {
+  const hold = Promise.withResolvers();
+  const onActiveChange = vi.fn();
+  const f = fixture({ settings: { maxActive: 1, onActiveChange }, dispose: () => hold.promise });
+  const key = randomUUID();
+  try {
+    const { jobId } = (await f.call(retry(key))).data.additemAsync;
+    await vi.waitFor(async () => expect(await f.read(jobId)).toMatchObject({ status: 'SUCCEEDED' }));
+    expect((await f.call(retry(key))).data.additemAsync.jobId).toBe(jobId);
+    expect((await f.call(add)).errors[0].extensions.code).toBe('MUTATION_CAPACITY_EXCEEDED');
+    expect(onActiveChange.mock.calls).toEqual([[1]]);
+    const { createdAt, finishedAt } = f.jobs.get(jobId);
+    expect(Date.parse(finishedAt)).toBeGreaterThanOrEqual(Date.parse(createdAt));
+  } finally { hold.resolve(); }
+  await vi.waitFor(() => expect(onActiveChange.mock.calls).toEqual([[1], [0]]));
+});
+
+it('counts a missing delete as zero and keeps a bounded receipt of actual top-level writes', async () => {
+  const f = fixture();
+  const { jobId } = (await f.call('mutation { deleteitemAsync(id:"123"){jobId} }')).data.deleteitemAsync;
+  await vi.waitFor(async () => expect(await f.read(jobId)).toMatchObject({ status: 'SUCCEEDED', committed: 0 }));
+  const tx = (await f.call('mutation { transactionAsync(operations:[{additem:{title:"made"}},{deleteitem:{id:"999"}}]) {jobId} }')).data.transactionAsync;
+  await vi.waitFor(async () => expect(await f.read(tx.jobId)).toMatchObject({ status: 'SUCCEEDED', total: 2, committed: 1 }));
+  expect(f.jobs.get(tx.jobId).results).toEqual([{ operationIndex: 0, operation: 'additem', id: '1000', typeName: 'Item' }]);
+});
+
+it('requires native auth even to poll an unknown receipt and checks the freshly rebuilt tenant', async () => {
+  const poll = `{mutationJob(jobId:"${randomUUID()}"){status}}`;
+  expect((await fixture({ plugin: false }).call(poll)).errors[0].extensions.code).toBe('FORBIDDEN');
+  const f = fixture({ settings: { owner: ctx => ({ ...owner(ctx), tenantId: ctx.tenantId }),
+    context: identity => ({ ...identity, tenantId: 'replacement' }) } });
+  const ctx = { ...actor, tenantId: 'original' };
+  const { jobId } = (await f.call(add, ctx)).data.additemAsync;
+  await vi.waitFor(async () => expect(await f.read(jobId, ctx)).toMatchObject({ status: 'FAILED', errorCode: 'FORBIDDEN' }));
+  expect(f.adapter.stored('Item', '1000')).toBeNull();
+});
+
+it('isolates a shared variable when a later synchronous root mutates its input in place', async () => {
+  let counter = 0;
+  const titles = [];
+  const f = fixture({ hooks: { onSaved(row) { titles.push(row.title); } },
+    middleware: ({ operation, args }, next) => {
+      if (operation === 'save') args.input.title += String(++counter);
+      return next();
+    } });
+  const result = await graphql({ schema: f.schema, contextValue: actor, variableValues: { i: { title: 'x' } },
+    source: 'mutation ($i: ItemInput!) { a:additemAsync(input:$i){jobId} b:additem(input:$i){id} }' });
+  expect(result.errors).toBeUndefined();
+  await vi.waitFor(async () => expect(await f.read(result.data.a.jobId)).toMatchObject({ status: 'SUCCEEDED' }));
+  expect(titles).toEqual(['x1', 'x2']);
+});
+
+it.each(['create', 'get'])('sanitizes %s receipt failures before GraphQL and host reporting', async method => {
+  const onError = vi.fn();
+  const f = fixture({ settings: { onError } });
+  f.store[method] = () => { throw new Error('private driver details'); };
+  const result = await f.call(method === 'create' ? add : `{mutationJob(jobId:"${randomUUID()}"){status}}`);
+  expect(result.errors[0].extensions.code).toBe('MUTATION_RECEIPT_UNAVAILABLE');
+  expect(onError).toHaveBeenCalledWith({ jobId: expect.any(String), operation: method === 'create' ? 'additem' : 'mutationJob',
+    phase: 'persistence', errorCode: 'MUTATION_RECEIPT_UNAVAILABLE' });
+  expect(JSON.stringify([result, onError.mock.calls])).not.toMatch(/private|stack/);
+});
+
+it('does not expose exceptions while deriving the receipt owner', async () => {
+  const f = fixture({ settings: { owner() { throw new Error('private credentials'); } } });
+  const result = await f.call(add);
+  expect(result.errors[0].extensions.code).toBe('FORBIDDEN');
+  expect(JSON.stringify(result)).not.toContain('private');
+});
+
+it.each([
+  [{ extensions: { status: 400, code: 'PRIVATE' } }, 'MUTATION_FAILED'],
+  [Object.assign(new Error('hidden', { cause: new SimfinityError('hidden', 'PRIVATE', 400) }),
+    { extensions: { operationIndex: 0 } }), 'MUTATION_FAILED'],
+  [new GraphQLError('message', { originalError: new SimfinityError('hidden', 'INVALID_VAT', 422),
+    extensions: { code: 'PRIVATE' } }), 'INVALID_VAT'],
+  [new GraphQLError('hidden', { extensions: { code: 'INTERNAL_SERVER_ERROR' } }), 'MUTATION_FAILED'],
+  [new GraphQLError('hidden', { extensions: { code: 'INVALID_VAT' } }), 'INVALID_VAT'],
+])('respects public application error boundaries, case %#', async (cause, expected) => {
+  const onError = vi.fn();
+  const f = fixture({ hooks: { onSaving() { throw cause; } }, settings: { onError } });
+  const { jobId } = (await f.call(add)).data.additemAsync;
+  await vi.waitFor(async () => expect(await f.read(jobId)).toMatchObject({ errorCode: expected, operationIndex: null }));
+  expect(JSON.stringify([f.jobs.get(jobId), onError.mock.calls])).not.toMatch(/PRIVATE|hidden/);
+});
+
+it('does not roll back a successful operation for an unrepresentable optional result ID', async () => {
+  const f = fixture();
+  f.adapter.newRecord = (model, input) => ({ ...input, _id: 1.25 });
+  const { jobId } = (await f.call(add)).data.additemAsync;
+  await vi.waitFor(async () => expect(await f.read(jobId)).toMatchObject({ status: 'SUCCEEDED', committed: 1 }));
+  expect(f.jobs.get(jobId).results[0].id).toBeNull();
+  expect(f.adapter.stored('Item', '1.25')).toBeTruthy();
+});
+
+it.each(['null', '"same"', '123'])('rejects invalid idempotency key %s before acceptance', async key => {
+  const f = fixture();
+  const result = await f.call(`mutation {additemAsync(input:{title:"x"}, idempotencyKey:${key}){jobId}}`);
+  expect(result.errors[0].extensions.code).toBe('INVALID_INPUT');
+  expect(f.jobs.size).toBe(0);
 });
