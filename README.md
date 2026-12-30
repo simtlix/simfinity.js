@@ -120,7 +120,7 @@ For builds and hosting, see the [website maintainer guide](docs/.vitepress/READM
 ## 📦 Installation
 
 ```bash
-npm install @simtlix/simfinity-js graphql@^16.11.0 mongoose@^9.13.4
+npm install @simtlix/simfinity-js graphql@^16.11.0 mongoose@^9.13.5
 ```
 
 **Prerequisites**: Simfinity.js requires `mongoose` and `graphql` as peer dependencies. Keep them within the ranges above so your application and Simfinity share a single Mongoose and GraphQL instance; npm reports an out-of-range version as a peer conflict. The MCP transports need the optional peer `@modelcontextprotocol/sdk@^1.31.0`, which is not installed automatically, and `graphql-middleware` is not a Simfinity dependency.
@@ -180,7 +180,7 @@ Compatibility tests run the same GraphQL schemas and query corpus against both d
 The [complete quick start](docs/guide/getting-started.md) includes MongoDB setup, installation, and working create, read, update, and delete operations. Simfinity uses ES modules and named exports.
 
 ```sh
-npm install @simtlix/simfinity-js graphql@^16.11.0 mongoose@^9.13.4 graphql-yoga@^5
+npm install @simtlix/simfinity-js graphql@^16.11.0 mongoose@^9.13.5 graphql-yoga@^5
 ```
 
 Set `"type": "module"` in your application's `package.json`, then create `server.js`:
@@ -2886,7 +2886,7 @@ simfinity.addNoEndpointType(AddressType);
 
 ### Asynchronous mutations
 
-In source after 3.24.0, `createSchema(null, null, null, { asyncMutations: { namespace, ownerKey, context } })` adds typed siblings to generated mutations. The host derives a stable, opaque `ownerKey(context)` from authenticated server state. Simfinity stores the key verbatim and checks it on every poll. Never use credentials or client input as the key. At execution, `context(ownerKey)` loads fresh authority for that same owner. Install the native auth plugin. Execution stays in the accepting server. Transactions remain atomic.
+Since 3.25.0, `createSchema(null, null, null, { asyncMutations: { namespace, ownerKey, context } })` adds typed siblings to generated mutations. The host derives a stable, opaque `ownerKey(context)` from authenticated server state. Simfinity stores the key verbatim and checks it on every poll. Never use credentials or client input as the key. At execution, `context(ownerKey)` loads fresh authority for that same owner. Install the native auth plugin. Execution stays in the accepting server. Transactions remain atomic.
 
 ```graphql
 mutation Start($key: ID!) {
@@ -2903,7 +2903,7 @@ Generate a fresh UUIDv4 per action. Retrying the same submission with this optio
 
 ### Scoped set updates
 
-In source after 3.24.0, enable a uniform scalar assignment with the fourth schema argument. For a `Contact` registered as `contact` and `contacts`, install the native auth plugin, grant the list, update, set and field permissions, and supply a trusted write predicate.
+Starting with 3.25.0, enable a uniform scalar assignment with the fourth schema argument. For a `Contact` registered as `contact` and `contacts`, install the native auth plugin, grant the list, update, set and field permissions, and supply a trusted write predicate.
 
 ```js
 const schema = api.createSchema(null, null, null, {
@@ -4781,7 +4781,7 @@ Creates the final GraphQL schema with all connected types.
 - `includedQueryTypes` (array, optional): Limit query types to include
 - `includedMutationTypes` (array, optional): Limit mutation types to include  
 - `includedCustomMutations` (array, optional): Limit custom mutations to include
-- `options` (object, optional): `{ includedCustomQueries, transaction, entityChanges }`. Set `entityChanges` to `true` for the event alone or `'typed'` (requires 3.24.0 or later) to also enable [entity field selection](#entity-change-subscriptions) on a configured runtime. `includedCustomQueries` lists the registered custom query names to include: omitted or `null` includes all, `[]` includes none, and unregistered names are ignored. Since 3.16.0, `transaction: { name?, types }` adds the [transaction mutation](#transaction-mutation) over the generated mutations of `types`, and requires the adapter to implement `assertTransactionModels` (`TRANSACTION_UNSUPPORTED` otherwise). A value that is not a plain object, such as an array, and any other key throw `INVALID_SCHEMA_OPTIONS` (500); an invalid `transaction` option throws it too: its shape, `name` and `types`, a `name` that collides with a registered mutation or with a root name the included types can generate, and the lack of an included endpoint type fail before any model is prepared, and only a collision with the built schema (the name against the roots actually built, or a derived type name that is already taken) and the lack of any operation left in it fail once the models are prepared
+- `options` (object, optional): `{ includedCustomQueries, transaction, entityChanges, asyncMutations, updateMany }`. Since 3.25.0, `asyncMutations` adds [job handles](#asynchronous-mutations) and `updateMany` enables [scoped set updates](#scoped-set-updates) on eligible types. Set `entityChanges` to `true` for the event alone or `'typed'` (requires 3.24.0 or later) to also enable [entity field selection](#entity-change-subscriptions) on a configured runtime. `includedCustomQueries` lists the registered custom query names to include: omitted or `null` includes all, `[]` includes none, and unregistered names are ignored. Since 3.16.0, `transaction: { name?, types }` adds the [transaction mutation](#transaction-mutation) over the generated mutations of `types`, and requires the adapter to implement `assertTransactionModels` (`TRANSACTION_UNSUPPORTED` otherwise). A value that is not a plain object, such as an array, and any other key throw `INVALID_SCHEMA_OPTIONS` (500); an invalid `transaction` option throws it too: its shape, `name` and `types`, a `name` that collides with a registered mutation or with a root name the included types can generate, and the lack of an included endpoint type fail before any model is prepared, and only a collision with the built schema (the name against the roots actually built, or a derived type name that is already taken) and the lack of any operation left in it fail once the models are prepared
 
 **Returns:**
 - `GraphQLSchema`: The complete GraphQL schema
