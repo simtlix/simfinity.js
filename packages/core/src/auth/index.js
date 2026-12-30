@@ -203,10 +203,12 @@ const validateConfiguration = (permissions, defaultPolicy) => {
  * @param {PermissionSchema} permissions - The permission schema
  * @param {string} typeName - The GraphQL type name
  * @param {string} fieldName - The field name
- * @returns {Function[]|null} Array of rule functions or null if no rule found
+ * @param {boolean} exactOnly - Deny missing exact grants, even under a wildcard or default ALLOW
+ * @returns {Function[]|null} Array of rule functions or null to use the default policy
  */
-const getFieldRules = (permissions, typeName, fieldName) => {
-  if (!Object.hasOwn(permissions, typeName)) return null;
+const getFieldRules = (permissions, typeName, fieldName, exactOnly = false) => {
+  const fallback = exactOnly ? [deny(`Access denied to ${typeName}.${fieldName}`)] : null;
+  if (!Object.hasOwn(permissions, typeName)) return fallback;
   const typePerms = permissions[typeName];
   if (!isPermissionMap(typePerms)) {
     throw new TypeError(`Permissions for ${typeName} must be an object`);
@@ -218,11 +220,19 @@ const getFieldRules = (permissions, typeName, fieldName) => {
   }
 
   // Fallback to wildcard
-  if (Object.hasOwn(typePerms, '*')) {
+  if (!exactOnly && Object.hasOwn(typePerms, '*')) {
     return normalizeRule(typePerms['*']);
   }
 
-  return null;
+  return fallback;
+};
+
+// Automatically generated set writes and their submission roots require
+// separate, explicit grants. Neither a wildcard nor default ALLOW can opt in.
+const isSetUpdate = (field, fields) => {
+  const source = field.extensions?.simfinityAsync?.source;
+  const operation = source ? fields[source] : field;
+  return operation?.extensions?.simfinityMutation?.operation === 'update_many';
 };
 
 /**
@@ -566,7 +576,7 @@ export const createAuthPlugin = (permissions, options = {}) => {
           continue;
         }
 
-        const rules = getFieldRules(permissions, typeName, fieldName);
+        const rules = getFieldRules(permissions, typeName, fieldName, isSetUpdate(field, fields));
         const query = field.extensions?.simfinityQuery;
         const sourceRules = changeRules(schema, field);
         if (sourceRules !== undefined) {

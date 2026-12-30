@@ -8,7 +8,7 @@ import {
 } from './mutation-limits.js';
 import { changeProbe, createEntityChanges } from './entity-changes.js';
 import { registerChangeFields } from './auth/entity-changes.js';
-import { addSetUpdates, readSetOptions } from './update-many.js';
+import { addSetUpdates } from './update-many.js';
 import { addAsyncMutations, AsyncOperationFailure, readAsyncOptions } from './async-mutations.js';
 import { createAfterCommit } from './after-commit.js';
 import {
@@ -147,8 +147,8 @@ const resolveWriteFeatures = (writeFeatures) => {
   return Object.freeze({ optimisticConcurrency: optimisticConcurrency === true });
 };
 
-// Query scopes restrict reads, so a scope Simfinity cannot run must fail rather than be skipped.
-const SCOPE_OPERATIONS = ['find', 'get_by_id', 'aggregate'];
+// A scope that cannot run must fail rather than silently broaden access.
+const SCOPE_OPERATIONS = ['find', 'get_by_id', 'aggregate', 'update_many'];
 const invalidScope = (typeName, detail) => new SimfinityError(
   `${typeName} extensions.scope ${detail}`, 'INVALID_SCOPE', 500,
 );
@@ -158,12 +158,12 @@ const validateScope = (gqltype) => {
   const { scope } = extensions;
   if (!scope || typeof scope !== 'object' || Array.isArray(scope)
     || ![Object.prototype, null].includes(Object.getPrototypeOf(scope))) {
-    throw invalidScope(gqltype.name, 'must be a plain object of find, get_by_id or aggregate functions');
+    throw invalidScope(gqltype.name, 'must be a plain object of find, get_by_id, aggregate or update_many functions');
   }
   // Every own string key, enumerable or not, because getScope reads any of them.
   for (const operation of Object.getOwnPropertyNames(scope)) {
     if (!SCOPE_OPERATIONS.includes(operation)) {
-      throw invalidScope(gqltype.name, `has unknown operation ${operation}; use find, get_by_id or aggregate`);
+      throw invalidScope(gqltype.name, `has unknown operation ${operation}; use find, get_by_id, aggregate or update_many`);
     }
     if (typeof scope[operation] !== 'function') {
       throw invalidScope(gqltype.name, `${operation} must be a function`);
@@ -639,7 +639,7 @@ const runtimeState = (adapter) => {
 
 // Each executable graph closes over its own registrations and generated inputs. Storage binding,
 // configuration, the transaction token and after-commit handling belong to the one runtime.
-const createSchemaEnvironment = (shared, prepared = false) => {
+const createSchemaEnvironment = (shared, prepared = null) => {
   const { adapter, supportedOperators, supportsReferenceEmptiness, supportsQuantifiers, supportsValuePath,
     supportsElementFrames, supportsEveryOperator, writeFeatures, stateValue, afterCommit, runtimeIdentity, runtimeToken } = shared;
   const typesDict = { types: {} };
@@ -4151,7 +4151,7 @@ const invalidSchemaOptions = (detail) => new SimfinityError(
   `createSchema options ${detail}`, 'INVALID_SCHEMA_OPTIONS', 500,
 );
 
-const SCHEMA_OPTION_KEYS = new Set(['includedCustomQueries', 'transaction', 'entityChanges', 'asyncMutations', 'updateMany']);
+const SCHEMA_OPTION_KEYS = new Set(['includedCustomQueries', 'transaction', 'entityChanges', 'asyncMutations']);
 
 // The root names an included endpoint type's generated mutations can have, whether or not its inputs
 // leave some of them out.
@@ -4210,8 +4210,7 @@ const readSchemaOptions = (options, includedMutationTypes, includedCustomMutatio
     throw invalidSchemaOptions('includedCustomQueries must be an array of strings, null or undefined');
   }
   const transaction = readTransactionConfig(options.transaction, includedMutationTypes, includedCustomMutations);
-  return { includedCustomQueries, transaction, entityChanges, asyncMutations: readAsyncOptions(options.asyncMutations),
-    updateMany: readSetOptions(options.updateMany) };
+  return { includedCustomQueries, transaction, entityChanges, asyncMutations: readAsyncOptions(options.asyncMutations) };
 };
 
 // The types whose collections a transaction's references count (planReferences, item 4): every type
@@ -4627,7 +4626,7 @@ const typedChangeFields = (includedQueryTypes) => {
 };
 
 // Walk both completed roots once so even types reachable only through inputs keep their names.
-const buildSubscription = (query, mutation, fields) => {
+const generatedTypeNames = (query, mutation) => {
   const taken = new Set();
   for (const type of reachableSchemaTypes([query, mutation])) taken.add(type.name);
   const available = (base) => {
@@ -4636,6 +4635,11 @@ const buildSubscription = (query, mutation, fields) => {
     taken.add(name);
     return name;
   };
+  return { available, taken };
+};
+
+const buildSubscription = (query, mutation, fields) => {
+  const { available, taken } = generatedTypeNames(query, mutation);
   const root = taken.has('Subscription') ? available('RootSubscriptionType') : 'Subscription';
   return shared.entityChanges.build(query, hasApplicationResolver, root, fields && (type => ({
     field: fields.get(type), name: available(`${type.name}Change`),
@@ -4645,7 +4649,7 @@ const buildSubscription = (query, mutation, fields) => {
 const createSchema = (includedQueryTypes, includedMutationTypes, includedCustomMutations, options) => {
   Object.values(typesDict.types).forEach(({ controller }) => afterCommit.validate(controller));
   // Reject before models, resolvers or roots are built, so a rejected schema changes nothing.
-  const { includedCustomQueries, transaction, entityChanges, asyncMutations, updateMany } = readSchemaOptions(options, includedMutationTypes,
+  const { includedCustomQueries, transaction, entityChanges, asyncMutations } = readSchemaOptions(options, includedMutationTypes,
     includedCustomMutations);
   assertQueryNamesAvailable(includedQueryTypes, includedCustomQueries);
   assertViewsAvailable(includedQueryTypes, includedCustomQueries);
@@ -4739,18 +4743,20 @@ const createSchema = (includedQueryTypes, includedMutationTypes, includedCustomM
   const built = transaction && buildTransaction(transaction, query, mutation, shadowedRoots);
   if (built) mutation = withTransactionField(mutation, transaction.name, built.field);
 
-  if (updateMany) mutation = addSetUpdates({
-    mutation, query, adapter, options: updateMany, types: typesDict.types, updates: typesDictForUpdate.types,
+  const sets = addSetUpdates({
+    registeredMutations, generatedMutationNames, asyncMutations,
+    mutation, query, adapter, getScope, prepared, generatedTypeNames, types: typesDict.types, updates: typesDictForUpdate.types,
     group: QLFilterGroup, isProtected, hasApplicationResolver, prepareRead, executeMiddleware,
     materializeModel, assertQueryConditions, afterCommit,
   });
+  if (sets) mutation = sets;
   if (asyncMutations) {
     const models = Object.values(typesDict.types).map(type => type.model).filter(Boolean);
     ({ query, mutation } = addAsyncMutations({ query, mutation, adapter, models, options: asyncMutations, hasApplicationResolver, classifyThrown }));
   }
   const subscription = entityChanges && buildSubscription(query, mutation, changeFields);
   const schema = constructSchema(query, mutation, reserveVersionNames, subscription);
-  if (asyncMutations || updateMany) registerNativeSchema(schema);
+  if (asyncMutations || sets) registerNativeSchema(schema);
   if (subscription) registerChangeFields(schema);
   if (built) recordTransactionState(built.field, built.state);
   captureSchemaRegistrations(schema, Object.values(typesDict.types).map((entry) => ({
@@ -5180,7 +5186,7 @@ const withSchemaVariants = (api, shared, outputBindings) => {
           for (const field of fields.values()) graph.capture(field.type);
         }
         const remap = graph.instantiate(extra);
-        const member = createSchemaEnvironment(shared, true);
+        const member = createSchemaEnvironment(shared, original);
         for (const entry of entries) {
           member.installRegistration({ ...entry, gqltype: remap(entry.gqltype) });
         }

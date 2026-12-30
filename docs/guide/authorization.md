@@ -62,7 +62,13 @@ A custom query or a named view is a root field too: name it under `RootQueryType
 
 ## Permission resolution
 
-Rules resolve in this order: an exact field entry, the type's `'*'` entry, then the default policy. A field-specific rule replaces the wildcard; it does not automatically combine with it.
+For ordinary fields, an exact rule replaces the type's `'*'` rule. When both are absent, the default policy applies.
+
+::: warning Breaking change after 3.25.0 (unreleased)
+For [generated set updates](./server-side-operations#update-a-matching-set), install the matching native auth plugin on the original schema. Each installed plugin must explicitly grant `Mutation.updateManyserie` for the `serie` endpoint. Neither `Mutation['*']` nor `defaultPolicy: 'ALLOW'` grants it. Custom mutations keep ordinary permission resolution.
+
+Submitting a job requires a separate exact grant for `Mutation.updateManyserieAsync`. Execution checks both grants with fresh authority. A job can therefore be accepted and then fail with `FORBIDDEN` before writing. Both execution modes also check `Mutation.updateserie` with `{ input: patch }`, `RootQueryType.series`, and every client filter and patch field without a record parent. [Type scopes](./query-scope#set-updates) restrict which rows can change.
+:::
 
 A permission value can be a function, a nonempty array of rules that must all pass (including nested nonempty arrays), a JSON policy expression, or a boolean. Rule functions receive `(parent, args, context, info)`. Only `true` and `undefined` allow access. Every other return value, including `false`, `null`, `0`, an empty string, or an object, denies access. Throwing also denies access. The same contract applies to `composeRules`, `anyRule`, and `createRule`, including async results.
 
@@ -152,7 +158,7 @@ Created expression rules classify each operand as a literal or reference once. A
 
 ## Schema integration
 
-`createAuthPlugin` wraps resolvers in place through Envelop's `onSchemaChange` hook; in TypeScript it returns `AuthSchemaPlugin`, whose hook is synchronous. A plugin instance wraps each field once, even when several schema objects share the same types, such as a `toConfig()` copy or a second `createSchema()` call. In a schema processed by other plugin instances only, its wrappers defer to theirs, so separate instances keep separate permission maps. A schema that no plugin instance processed still enforces the rules of every wrapper on its shared fields. Fields with no rule under `ALLOW` and no filter, sort or aggregation paths keep their original resolver. The plugin does not wrap introspection types or Simfinity's `extensions` field metadata types (`FieldExtensionsType` and `RelationType`, or their fallback names `SimfinityFieldExtensionsType` and `SimfinityRelationType` when an application type took those names; see [what gets generated](./schema#what-gets-generated)), so metadata introspection works under `DENY`; name those types in the permission map to protect them. A permission-map entry for an application type named `RelationType` applies to that type.
+`createAuthPlugin` wraps resolvers in place through Envelop's `onSchemaChange` hook; in TypeScript it returns `AuthSchemaPlugin`, whose hook is synchronous. A plugin instance wraps each field once, even when several schema objects share the same types, such as a `toConfig()` copy or a second `createSchema()` call. In a schema processed by other plugin instances only, its wrappers defer to theirs, so separate instances keep separate permission maps. A schema that no plugin instance processed still enforces the rules of every wrapper on its shared fields. Under `ALLOW`, ordinary fields without a rule or query paths keep their original resolver. Generated set updates and their submission fields always require a check. The plugin does not wrap introspection types or Simfinity's `extensions` field metadata types (`FieldExtensionsType` and `RelationType`, or their fallback names `SimfinityFieldExtensionsType` and `SimfinityRelationType` when an application type took those names; see [what gets generated](./schema#what-gets-generated)), so metadata introspection works under `DENY`; name those types in the permission map to protect them. A permission-map entry for an application type named `RelationType` applies to that type.
 
 A field whose rules are all synchronous, or an unwrapped field with no rule under `ALLOW`, starts its resolver right away, before the rules of the following sibling fields run. Fields with filter, sort or aggregation paths start after those paths are checked. Keep the context values that rules read stable while resolvers run.
 

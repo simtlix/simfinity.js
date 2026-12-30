@@ -88,7 +88,8 @@ for (const engine of ['mongodb', 'postgres']) {
         fields: {
           id: { type: GraphQLID }, tenant: protectedData, workspace: protectedData,
           visible: { ...protectedData, type: GraphQLBoolean }, editable: { ...protectedData, type: GraphQLBoolean },
-          kind: { type: GraphQLString }, role: { type: GraphQLString },
+          kind: { type: GraphQLString, extensions: { updateMany: false } },
+          role: { type: GraphQLString, extensions: { updateMany: false } },
           description: { type: GraphQLString, extensions: { validations: { UPDATE: [{
             validate(type, field, value) { if (value === 'invalid') throw new Error('Rejected by field validator'); },
           }] } } },
@@ -96,14 +97,24 @@ for (const engine of ['mongodb', 'postgres']) {
         },
         extensions: {
           concurrency: { mode: 'optimistic' },
-          scope: { find: ({ args, context }) => {
-            args.visible = { value: true };
-            if (context.role) args.AND = [eq('role', context.role)];
-            if (context.direct) args.AND.push({ OR: [
-              { conditions: [{ field: 'kind', value: 'company' }, { field: 'role', operator: 'NIN', value: ['private'] }] },
-              { conditions: [{ field: 'role', operator: 'IN', value: context.direct }] },
-            ] });
-          } },
+          updateMany: { updatedAt: 'updatedAt' },
+          scope: {
+            update_many: async ({ args, context, session }) => {
+              await context.beforeScope?.(session);
+              args.editable = { value: true };
+              if (context.allowedRoles) args.OR = context.allowedRoles.map(role => eq('role', role));
+            },
+            find: ({ args, context }) => {
+              args.tenant = { value: context.tenant };
+              args.workspace = { value: context.workspace };
+              args.visible = { value: true };
+              if (context.role) args.AND = [eq('role', context.role)];
+              if (context.direct) args.AND.push({ OR: [
+                { conditions: [{ field: 'kind', value: 'company' }, { field: 'role', operator: 'NIN', value: ['private'] }] },
+                { conditions: [{ field: 'role', operator: 'IN', value: context.direct }] },
+              ] });
+            },
+          },
         },
       });
       let model = null;
@@ -149,6 +160,7 @@ for (const engine of ['mongodb', 'postgres']) {
       api.connect(model, Contact, 'contact', 'contacts', controller);
       const Note = new GraphQLObjectType({
         name: 'Note',
+        extensions: { scope: { find: ({ args, context }) => { args.workspace = { value: context.workspace }; } } },
         fields: { id: { type: GraphQLID }, workspace: protectedData, text: { type: GraphQLString } },
       });
       const noteModel = connection?.model('Note', new mongoose.Schema({ workspace: String, text: String }));
@@ -166,21 +178,14 @@ for (const engine of ['mongodb', 'postgres']) {
           ownerKey: ctx => ctx.grant,
           context: grant => grant === writer.grant ? { ...writer, deny: revoked } : null,
         },
-        updateMany: {
-          Note: { fields: ['text'], scope: ({ context }) => eq('workspace', context.workspace) },
-          Contact: {
-            fields: ['description'], updatedAt: 'updatedAt',
-            scope: async ({ context, session }) => {
-              await context.beforeScope?.(session);
-              return { AND: [eq('tenant', context.tenant), eq('workspace', context.workspace), eq('editable', true)] };
-            },
-          },
-        },
       });
       const grant = key => (_, args, ctx) => ctx.deny !== key;
       auth.createAuthPlugin({
         RootQueryType: { contacts: grant('list') },
-        Mutation: { updatecontact: grant('ordinary'), updateManycontact: grant('set') },
+        Mutation: {
+          updatecontact: grant('ordinary'), updateManycontact: grant('set'), updateManycontactAsync: true,
+          updateManynote: true, updateManynoteAsync: true,
+        },
         Contact: { kind: grant('filter'), role: grant('nested'), description: grant('patch') },
       }, { defaultPolicy: 'ALLOW' }).onSchemaChange({ schema });
       if (sql) await api.initializeDatabase();
@@ -238,6 +243,7 @@ for (const engine of ['mongodb', 'postgres']) {
       expect(await run(keyed, { where: reordered })).toEqual({ jobId });
       const changed = await execute(keyed, { where: { OR: [...where.OR].reverse() } });
       expect(changed.errors[0].extensions.code).toBe('IDEMPOTENCY_CONFLICT');
+      await expect.poll(() => batches).toHaveLength(1);
       singleWrite();
       expect((await readAll())[0].version).toBe(2);
     });
@@ -260,6 +266,35 @@ for (const engine of ['mongodb', 'postgres']) {
       expect(batches).toEqual([]);
       expect(events).toEqual([]);
       expect(await readAll()).toMatchObject([{ description: 'old', version: 1 }]);
+    });
+
+    it.each(['sync', 'async'])('uses the existing find scope alone for %s sets', async mode => {
+      const text = randomUUID();
+      if (sql) await pool.query(`INSERT INTO "${namespace}"."Note" (workspace, text) VALUES ('north', $1), ('south', $1)`, [text]);
+      else await connection.model('Note').collection.insertMany([{ workspace: 'north', text }, { workspace: 'south', text }]);
+      const args = '(where: {conditions: [{field: "text", value: $text}]}, patch: {text: "changed"})';
+      const counts = { matchedCount: 1, modifiedCount: 1 };
+      if (mode === 'sync') {
+        expect(await run(`mutation($text:QLValue!) { updateManynote${args} { matchedCount modifiedCount } }`, { text })).toEqual(counts);
+      } else {
+        const job = await run(`mutation($text:QLValue!) { updateManynoteAsync${args} { jobId } }`, { text });
+        await waitFor(job.jobId, { status: 'SUCCEEDED', committed: 1, errorCode: null, ...counts });
+      }
+      // The success receipt can be visible before the post-commit callback runs.
+      await expect.poll(() => batches).toEqual([{ counts, actor: writer.id, committed: true }]);
+      const list = 'query($text:QLValue!) { notes(text:{value:$text}) { text } }';
+      expect(await run(list, { text })).toEqual([]);
+      expect(await run(list, { text }, { ...writer, workspace: 'south' })).toEqual([{ text }]);
+    });
+
+    it('excludes a blocked assignment from both roots while retaining filter access', async () => {
+      await seed([{}]);
+      for (const source of [update, start]) {
+        const result = await execute(source.replace('description: "new"', 'kind: "person"'), { where });
+        expect(result.errors[0].message).toContain('ContactSetPatch');
+      }
+      expect(statements).toEqual([]);
+      expect(batches).toEqual([]);
     });
 
     it('reports an unversioned no-op without invalidating or publishing', async () => {
@@ -300,6 +335,17 @@ for (const engine of ['mongodb', 'postgres']) {
       expect(await run(update, { where }, { ...writer, direct: [] })).toEqual({ matchedCount: 1, modifiedCount: 1 });
       singleWrite();
       expect((await readAll()).filter(row => row.description === 'new')).toMatchObject([{ role: 'client' }]);
+    });
+
+    it('intersects independent client, read and additional write disjunctions', async () => {
+      await seed([{}, { role: 'private' }, { role: 'partner' }, { role: 'partner', kind: 'person' },
+        { role: 'partner', editable: false }, { role: 'partner', workspace: 'south' }]);
+      const context = { ...writer, direct: ['private'], allowedRoles: ['partner', 'other'] };
+      expect(await run(update, { where }, context)).toEqual({ matchedCount: 1, modifiedCount: 1 });
+      singleWrite();
+      expect((await readAll()).filter(row => row.description === 'new')).toMatchObject([
+        { role: 'partner', kind: 'company', workspace: 'north', editable: true },
+      ]);
     });
 
     it('keeps the caller predicate even if a read scope replaces AND', async () => {

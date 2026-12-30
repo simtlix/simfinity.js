@@ -1118,7 +1118,7 @@ const tenantScope = ({ args }: { args: Record<string, any> }) => { args.tenantId
 const conditionalScopes: TypeScopes = { find: tenantScope };
 if (maskedError.message === 'tenant') conditionalScopes.get_by_id = tenantScope;
 const scopes: TypeScopes = { find: ({ args, operation, context }) => { args.tenantId = { operator: 'EQ', value: context?.tenantId ?? operation }; } };
-// @ts-expect-error Scope keys are find, get_by_id and aggregate.
+// @ts-expect-error The by-ID scope key is get_by_id.
 const misspelledScopes: TypeScopes = { getById: () => undefined };
 const owner: AuthRuleFunction = auth.isOwner((post: { authorId: string }) => post.authorId, (user: { id: string }) => user.id, { userPath: (ctx: { user?: unknown }) => ctx.user });
 const roleRule: AuthRuleFunction = auth.requireRole('admin', { rolePath: (user: { profile: { role: string } }) => user.profile.role });
@@ -2387,11 +2387,13 @@ transport.publish('route', { kind: 'CREATED', id: '1', payload: {} });
 transport.publish('route', { kind: 'DELETED', id: '1' });
 transport.publish('route', { kind: 'CREATED', id: '1' });`;
 
-const customQueryTypes = (name, runtimeType, singleton = false) => `import type { AsyncMutationOptions, CreateSchemaOptions, UpdateManyOptions } from '${name}';
+const customQueryTypes = (name, runtimeType, singleton = false) => `import type { AsyncMutationOptions, CreateSchemaOptions, TypeScopes, UpdateManyDeclaration, UpdateManyResult } from '${name}';
+// @ts-expect-error The former per-schema configuration has been removed.
+import type { UpdateManyOptions } from '${name}';
 import type { CreateSchemaOptions as CoreOptions } from '@simtlix/simfinity-core';
 // @ts-expect-error RegisterQueryOptions is not exported: custom queries have no options.
 import type { RegisterQueryOptions } from '${name}';
-import { GraphQLInputObjectType, GraphQLObjectType, GraphQLString, type GraphQLSchema } from 'graphql';
+import { GraphQLInputObjectType, GraphQLObjectType, GraphQLScalarType, GraphQLString, type GraphQLSchema } from 'graphql';
 ${singleton ? `import { registerCustomQuery, createSchema } from '${name}';
 // @ts-expect-error registerQuery is not exported.
 import { registerQuery } from '${name}';` : ''}
@@ -2402,7 +2404,7 @@ void api.registerQuery;
 const input = new GraphQLInputObjectType({ name: 'CustomQueryInput', fields: { text: { type: GraphQLString } } });
 type Equals<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
 const sameOptions: Equals<CreateSchemaOptions, CoreOptions> = true;
-const exactOptions: Equals<CreateSchemaOptions, { asyncMutations?: AsyncMutationOptions; updateMany?: Record<string, UpdateManyOptions>; entityChanges?: boolean | 'typed'; includedCustomQueries?: string[] | null; transaction?: { name?: string; types: GraphQLObjectType[] } | null }> = true;
+const exactOptions: Equals<CreateSchemaOptions, { asyncMutations?: AsyncMutationOptions; entityChanges?: boolean | 'typed'; includedCustomQueries?: string[] | null; transaction?: { name?: string; types: GraphQLObjectType[] } | null }> = true;
 api.createSchema(null, null, null, { asyncMutations: {
   namespace: 'catalog', ownerKey: async ctx => ctx.subject as string,
   context: key => ({ subject: key.toString() }),
@@ -2412,11 +2414,33 @@ const keyType: Equals<Parameters<AsyncMutationOptions['context']>, [string]> = t
 const receiptType: Equals<import('@simtlix/simfinity-core').MutationJobKey, { namespace: string; jobId: string; ownerKey: string }> = true;
 // @ts-expect-error A structured application identity is not an opaque string.
 api.createSchema(null, null, null, { asyncMutations: { namespace: 'catalog', ownerKey: () => ({ id: 'a' }), context: () => ({}) } });
-api.createSchema(null, null, null, { updateMany: {
-  Item: { fields: ['description'], scope: ({ context }) => ({ conditions: [{ field: 'workspace', value: context.workspace }] }) },
+// @ts-expect-error Set updates are declared on the GraphQL type and fields.
+api.createSchema(null, null, null, { updateMany: { Item: { fields: ['description'], scope: () => ({ conditions: [{ field: 'active', value: true }] }) } } });
+const scope: TypeScopes<{ name: string }, { active: boolean }> = {
+  find(params) {
+    // @ts-expect-error The list scope is shared with reads and has no patch.
+    void params.patch;
+  },
+  async update_many({ type, args, context, operation, patch, session }) {
+    const op: Equals<typeof operation, 'update_many'> = true;
+    const tx: Equals<typeof session, { active: boolean }> = true;
+    const model: string | undefined = type.model?.name;
+    args.owner = { operator: 'EQ', value: context.owner };
+    // @ts-expect-error The scope may restrict rows but cannot rewrite assignments.
+    patch.description = 'changed';
+    void [op, tx, model];
+  },
+};
+const updateMany: UpdateManyDeclaration = { updatedAt: 'stamp' };
+const disabled: UpdateManyDeclaration = false;
+new GraphQLObjectType({ name: 'Item', extensions: { scope, updateMany }, fields: {
+  description: { type: GraphQLString }, note: { type: GraphQLString, extensions: { updateMany: false } },
+  owner: { type: GraphQLString, extensions: { readOnly: true } },
+  stamp: { type: new GraphQLScalarType({ name: 'DateTime' }), extensions: { readOnly: true } },
 } });
-// @ts-expect-error A list scope alone does not grant a set write.
-api.createSchema(null, null, null, { updateMany: { Item: { fields: ['description'] } } });
+// @ts-expect-error Per-field exclusions replace the former allowlist.
+const legacy: UpdateManyDeclaration = { fields: ['description'] };
+const counts: Equals<UpdateManyResult, { matchedCount: number; modifiedCount: number }> = true;
 const exactCallback: Equals<Parameters<typeof register>[4], (input: any, context: any) => any> = true;
 register('withInput', '', input, GraphQLString, (args, context) => \`\${args.text}\${context.text}\`);
 register('withoutInput', '', null, GraphQLString, async () => 'value');

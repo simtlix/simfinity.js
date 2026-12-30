@@ -18,7 +18,7 @@ export type {
   AfterCommitErrorDetails,
   AfterCommitOptions,
   AsyncMutationOptions,
-  UpdateManyOptions,
+  UpdateManyDeclaration,
   UpdateManyResult,
   CommittedControllerCallbacks,
   AuthPluginOptions,

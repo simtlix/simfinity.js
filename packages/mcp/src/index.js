@@ -928,8 +928,14 @@ const isJobOrSetRoot = (kind, fieldName, field) => {
   }
   if (extensions?.simfinityAsync?.source) return true;
   if (extensions?.simfinityMutation) return extensions.simfinityMutation.operation === 'update_many';
-  return (fieldName.endsWith('Async') && result === 'MutationJobHandle')
-    || (fieldName.startsWith('updateMany') && result === 'UpdateManyResult' && hasArg(field, 'where') && hasArg(field, 'patch'));
+  if (fieldName.endsWith('Async') && result === 'MutationJobHandle') return true;
+  if (!fieldName.startsWith('updateMany')) return false;
+  // Preserve the original exclusion, including rebuilds with renamed inputs.
+  if (result === 'UpdateManyResult') return hasArg(field, 'where') && hasArg(field, 'patch');
+  // Core numbers the result and patch independently from 2 when names collide.
+  return /^UpdateManyResult(?:[2-9]|[1-9]\d+)$/.test(result)
+    && field.args.some(arg => arg.name === 'where' && String(arg.type) === 'QLFilterGroup!')
+    && field.args.some(arg => arg.name === 'patch' && /^\w+SetPatch(?:[2-9]|[1-9]\d+)?!$/.test(String(arg.type)));
 };
 
 // Operation names core stamps on generated mutation fields

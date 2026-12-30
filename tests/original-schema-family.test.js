@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import mongoose from 'mongoose';
 import { GraphQLFloat, GraphQLID, GraphQLObjectType, GraphQLString, graphql, printSchema } from 'graphql';
-import { createRuntime } from '../packages/core/src/index.js';
+import { auth, createRuntime } from '../packages/core/src/index.js';
 import { buildClientDescriptor } from '../packages/descriptor/src/index.js';
 import { createOptimisticMemoryAdapter } from './helpers/optimistic-memory-adapter.js';
 import { createMongoAdapter } from '../packages/mongodb/src/index.js';
@@ -61,6 +61,24 @@ describe('original schema variants', () => {
     const names = (schema) => buildClientDescriptor(schema).types.VariantControlNote.fields.map((field) => field.name);
     expect(names(member)).toContain('labelForThisMember');
     expect(names(original)).not.toContain('labelForThisMember');
+  });
+
+  test('a variant authorizes its own set root but writes with the original storage type', async () => {
+    const { original, base, model, buildMember, adapter } = fixture();
+    const schema = buildMember();
+    const calls = vi.spyOn(adapter, 'updateMany').mockImplementation(async (Model, gqltype, args, patch, session, options) => {
+      adapter.assertUpdateManyModel(Model, gqltype, Object.keys(patch), options);
+      return { matchedCount: 0, modifiedCount: 0 };
+    });
+    vi.spyOn(adapter, 'withTransaction').mockImplementation((session, run) => run({}));
+    auth.createAuthPlugin({ Mutation: { updateManyfixtureNote: true } }, { defaultPolicy: 'ALLOW' }).onSchemaChange({ schema });
+    const source = 'mutation { updateManyfixtureNote(where:{conditions:[{field:"title",value:"old"}]},patch:{title:"new"}) { matchedCount } }';
+    expect((await graphql({ schema: original, source })).errors[0].extensions.code).toBe('FORBIDDEN');
+    expect(Object.keys(schema.getType('VariantControlNoteSetPatch').getFields())).toEqual(['title']);
+    expect((await graphql({ schema, source })).data).toEqual({ updateManyfixtureNote: { matchedCount: 0 } });
+    expect(calls).toHaveBeenCalledOnce();
+    expect(calls.mock.calls[0][0]).toBe(model);
+    expect(calls.mock.calls[0][1]).toBe(base);
   });
 
   test('building a member reuses the prepared Mongo model without preparing storage again', () => {

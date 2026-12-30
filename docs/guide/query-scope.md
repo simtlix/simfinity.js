@@ -72,10 +72,10 @@ async function scope({ type, args, operation, context }) {
 | --- | --- |
 | `type` | Registered type metadata, including `gqltype` and `model`. |
 | `args` | Mutable query arguments used to construct the validated database query plan. |
-| `operation` | `find`, `get_by_id`, or `aggregate`. |
+| `operation` | `find`, `get_by_id`, `aggregate` or, [after 3.25.0](#set-updates), `update_many`. |
 | `context` | The application's GraphQL context. |
 
-`extensions.scope` must be a plain object, or an object with a null prototype. Its keys must be `find`, `get_by_id` or `aggregate`, and each value must be a function. Omit a key to leave that operation unscoped. To combine several restrictions, call them from one function; arrays of scope functions are not supported.
+`extensions.scope` must be a plain object, or an object with a null prototype. Each key must name one of the operations above and hold a function. Omit a key to skip its callback. Combine several restrictions inside one function.
 
 `connect()`, `addNoEndpointType()` and `createSchema()` reject any other shape with `INVALID_SCOPE` (500), so a scope can never be skipped silently. This includes misspelled keys such as `getById` or `findAll`, a key set to `undefined`, an array, a bare function, a class instance, and `scope: undefined` or `scope: null`; omit the key or the property instead. Every own string key is checked, including non-enumerable keys defined with `Object.defineProperty()`. The TypeScript `TypeScopes` type accepts `{ find: undefined }`, but the runtime rejects it at startup, so add the key only when it has a function, for example `const scope: TypeScopes = { find: tenantScope }; if (multiTenant) scope.get_by_id = tenantScope;`. Scopes are checked again on every read. If a scope is changed into an invalid shape after `createSchema()`, every read of that type fails with `INVALID_SCOPE`, including relation reads and filter paths that join it.
 
@@ -95,7 +95,13 @@ Assigning a filter to an existing argument replaces the caller's filter. Append 
 
 A scoped ID lookup returns `null` when no record matches both the requested ID and the added restriction. Preserve the normalized ID filter when adding a scope. A `get_by_id` scope is trusted: its collection terms now become stored-data frames on declaring adapters, so `NE`, `NIN` and `EQ null` through a collection no longer admit a record without stored children. This affects generated reference reads and required-ID reads. Client filter frames use `find`, not `get_by_id`; the two scopes can intentionally admit different records.
 
-Scopes run after [global middleware](/guide/middleware) and modify the same `args` object that is sent to the database adapter, including when list, aggregate or collection-relationship middleware replaces `params.args`; such a replacement must carry the client's filter objects, not rebuilt copies of them. Flat filters, including the filters added by a scope, are combined with user `AND`/`OR` conditions at the top level using AND. A user-provided OR does not remove that restriction.
+Read scopes run after [global middleware](/guide/middleware) and modify the same `args` object that is sent to the database adapter, including when list, aggregate or collection-relationship middleware replaces `params.args`. Such a replacement must preserve the client's filter objects. Flat filters, including the filters added by a scope, are combined with user `AND`/`OR` conditions at the top level using AND. A user-provided OR does not remove that restriction.
+
+## Set updates
+
+**Breaking change after 3.25.0 (unreleased).** [Set updates](./server-side-operations#update-a-matching-set) reuse the generated list's effective filters, including `extensions.scope.find`. Remove the 3.25.0 `updateMany` option from `createSchema()`. Keep shared restrictions in `find`. Add `extensions.scope.update_many` only when writing requires a stricter filter.
+
+On each transaction attempt, `update_many({ type, args, operation, context, session, patch })` receives empty `args`, the active session and the frozen patch. Add at least one restriction to `args` or throw. The return value is ignored. Simfinity combines the original `where`, the effective list filters and any additional write restrictions with `AND`. If any predicate requires a join or cannot compile into the single update, the write fails. [Explicit operation permissions](./authorization#permission-resolution) are required even when a scope applies.
 
 ## Relationship paths in filters, sorts and aggregations
 
@@ -152,7 +158,7 @@ Generated non-embedded single relationships run the target type's `get_by_id` mi
 
 The referenced ID or stored parent connection is enforced by a separate database predicate, so middleware, scope filters, and user `OR` conditions cannot redirect a relationship to another record or parent. Scope filtering and the parent constraint are applied before collection pagination.
 
-Custom relationship resolvers are preserved and must implement their own data restrictions. Scope hooks do not automatically run for embedded values, direct Mongoose/PostgreSQL native access, `saveObject`, or mutations. Nested collection mutations enforce parent ownership and run child operation middleware, but their write permissions remain separate from query scopes.
+Custom relationship resolvers are preserved and must implement their own data restrictions. Embedded values, direct database access and `saveObject` do not inherit list scopes. Ordinary mutations have their own write permissions. [Set updates](#set-updates) also apply the effective list scope. Nested collection mutations enforce parent ownership and run child operation middleware, but their write permissions remain separate from query scopes.
 
 Combine scope with [authorization](/guide/authorization) for operation and field permissions, and with [controller checks](/guide/controllers) for writes. A scope alone is not a complete tenant authorization policy.
 

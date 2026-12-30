@@ -11,6 +11,16 @@ import library from '../../package.json';
 
 This documentation covers Simfinity.js **{{ library.version }}**, for **MongoDB and PostgreSQL**. All seven packages, including the JavaScript client, are versioned together (see the [client guide](../guide/client)).
 
+## Unreleased set updates
+
+**Breaking change after 3.25.0.** The unreleased [set update contract](../guide/server-side-operations#update-a-matching-set) moves configuration from the [3.25.0 schema map](https://github.com/simtlix/simfinity.js/blob/v3.25.0/docs/guide/server-side-operations.md#update-a-matching-set) to each type and field. The old fourth-argument key now raises `INVALID_SCHEMA_OPTIONS`. The `asyncMutations` option and job storage are unchanged.
+
+1. Remove the map. Keep the shared restriction in `extensions.scope.find`. Move any stricter write predicate into `extensions.scope.update_many`. Mutate its empty `args` in place. A function returning a group without adding a predicate fails closed.
+2. Review each type with a generated list and update. Eligible types now expose `updateMany<endpoint>` and, with async enabled, its `Async` sibling. To omit both, set `extensions.updateMany: false` on the type. Move a managed stamp to the type's `extensions.updateMany: { updatedAt: 'updatedAt' }`.
+3. Replace the old field allowlist by setting `extensions.updateMany: false` on every other eligible field. Review new writable fields when adding them. Keep security boundaries and reference keys server-controlled. Retain ordinary writes for individual hooks, prior-value checks or per-record notifications.
+4. Review each native authorization plugin. Grant the exact set mutation and, where applicable, the exact submission root. Default allowances and wildcards alone deny both. Keep ordinary list, update, field and result permissions. An application with no list restriction must implement the entire row policy before granting access.
+5. Regenerate client types, descriptor caches and authorization rules from the actual schema. Upgrade remote MCP servers first or restrict them to a reviewed list of existing tools. Registered custom and ordinary mutation names take precedence, even if excluded from one schema. Check for collisions with generated `Async` names. Generated patch and result type names gain numeric suffixes on collision. TypeScript users should replace `UpdateManyOptions` with `UpdateManyDeclaration` for the type extension and `TypeScopes` for predicates. `ScopeParams` is now a discriminated union. Use composition for application metadata previously added through interface merging.
+
 ## Upgrade to 3.25.0
 
 Version 3.25.0 adds two independent schema options for MongoDB and PostgreSQL. Both require the native authorization plugin. Applications that omit them keep their existing schema and storage. Upgrade the runtime, [MCP generator](../guide/mcp#graphql-only-operations) and [descriptor](../reference/client-descriptor) together before enabling the new fields. Older MCP generators can expose these fields as custom tools.

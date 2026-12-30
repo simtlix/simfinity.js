@@ -64,31 +64,64 @@ test('discovers legacy state actions when GraphQL type and endpoint names differ
   const added = await client.add('ClientEntry', { name: 'legacy' }, 'id version');
   expect(await client.transition('ClientEntry', 'close', added.id, { version: 1 }, 'state version')).toEqual({ state: 'CLOSED', version: 2 });
 });
+test.each(['extended', 'standard'])('recognizes numbered set types under %s introspection', async introspection => {
+  const adapter = createOptimisticMemoryAdapter();
+  adapter.updateMany = () => { throw new Error('Unexpected set write'); };
+  const runtime = createRuntime(adapter);
+  const book = new GraphQLObjectType({ name: 'book', fields: { id: { type: GraphQLID }, title: { type: GraphQLString } } });
+  runtime.connect(null, book, 'book', 'books');
+  for (const name of ['UpdateManyResult', 'UpdateManyResult2', 'bookSetPatch']) {
+    const output = new GraphQLObjectType({ name, fields: { note: { type: GraphQLString } } });
+    runtime.registerCustomQuery(`get${name}`, 'Application result', null, output, () => ({}));
+  }
+  runtime.registerMutation('updateManyLabels', 'Application labels', null, GraphQLString, () => 'custom');
+  const schema = runtime.createSchema();
+  const client = new SimfinityClient('/g', { introspection, fetch: schemaFetch(schema) });
+  await client.init();
+  expect(client.getMutations().updateManybook).toMatchObject({
+    returnType: { name: 'UpdateManyResult3' }, category: 'custom',
+  });
+  expect(client.getAvailableTransitions('book')).toEqual([]);
+  expect(await client.customMutation('updateManyLabels')).toBe('custom');
+});
 test.each(['extended', 'standard'])('keeps set writes and job handles out of inferred transitions under %s introspection', async introspection => {
   const adapter = createOptimisticMemoryAdapter();
   adapter.mutationJobs = () => ({});
   adapter.updateMany = () => { throw new Error('Unexpected set write'); };
   const runtime = createRuntime(adapter);
-  const entity = name => new GraphQLObjectType({
-    name, fields: { id: { type: GraphQLID }, title: { type: GraphQLString } },
+  const Book = new GraphQLObjectType({
+    name: 'book',
+    fields: {
+      id: { type: GraphQLID }, title: { type: GraphQLString },
+      isbn: { type: GraphQLString, extensions: { updateMany: false } },
+    },
   });
-  const Book = entity('book');
   runtime.connect(null, Book, 'book', 'books');
-  runtime.connect(null, entity('Async'), 'task', 'tasks');
+  runtime.connect(null, new GraphQLObjectType({
+    name: 'Async', extensions: { updateMany: false },
+    fields: { id: { type: GraphQLID }, title: { type: GraphQLString } },
+  }), 'task', 'tasks');
   const schema = runtime.createSchema(null, null, null, {
     transaction: { name: 'saveBooks', types: [Book] },
     asyncMutations: { namespace: 'test', ownerKey: () => 'single', context: () => ({}) },
-    updateMany: { book: { fields: ['title'], scope: () => ({}) } },
   });
   auth.createAuthPlugin({}, { defaultPolicy: 'ALLOW' }).onSchemaChange({ schema });
   const client = new SimfinityClient('/g', { introspection, fetch: schemaFetch(schema) });
   await client.init();
   for (const type of ['book', 'Async']) expect(client.getAvailableTransitions(type)).toEqual([]);
   for (const name of ['updateManybook', 'updateManybookAsync', 'addbookAsync', 'saveBooksAsync']) {
-    expect(client.getMutations()[name].category).toBe('custom');
+    expect(client.getMutations()[name]).toMatchObject({ category: 'custom' });
   }
+  expect(client.getMutations()).toHaveProperty('updatetaskAsync');
+  expect(client.getMutations()).not.toHaveProperty('updateManytask');
+  expect(client.getMutations()).not.toHaveProperty('updateManytaskAsync');
   const { id } = await client.add('book', { title: 'old' }, 'id');
-  expect(await client.update('book', id, { title: 'new' }, 'title')).toEqual({ title: 'new' });
+  expect(await client.update('book', id, { title: 'new', isbn: '123' }, 'title isbn')).toEqual({ title: 'new', isbn: '123' });
+  const where = SimfinityClient.condition('title', 'EQ', 'new');
+  await expect(client.customMutation('updateManybook', { where, patch: { isbn: '456' } }, 'matchedCount'))
+    .rejects.toThrow(/isbn.*bookSetPatch/);
+  await expect(client.customMutation('updateManybook', { where, patch: { title: 'denied' } }, 'matchedCount'))
+    .rejects.toMatchObject({ graphQLErrors: [{ extensions: { code: 'FORBIDDEN' } }] });
   expect(await client.delete('book', id, 'id')).toEqual({ id });
   expect(await client.transaction([{ addbook: { title: 'next' } }], 'addbook { title }', { name: 'saveBooks' }))
     .toEqual([{ addbook: { title: 'next' } }]);

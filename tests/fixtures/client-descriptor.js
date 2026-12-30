@@ -18,7 +18,10 @@ if (mode.startsWith('mongodb')) {
   const pg = await import('@simtlix/simfinity-postgres');
   assert.equal(pg.buildClientDescriptor, undefined);
   api = pg.createPostgres({ pool: { connect() { throw new Error('Descriptor must not access database'); }, query() { throw new Error('Descriptor must not query'); } } });
-} else api = core.createRuntime({ createModel: (type) => ({ name: type.name }) });
+} else api = core.createRuntime({
+  createModel: (type) => ({ name: type.name }),
+  updateMany() { throw new Error('Descriptor must not write'); },
+});
 const Named = new GraphQLInterfaceType({ name: 'Named', fields: { name: { type: GraphQLString } } });
 const Person = new GraphQLObjectType({ name: 'Person', interfaces: [Named], fields: { name: { type: GraphQLString } } });
 const Choice = new GraphQLUnionType({ name: 'Choice', types: [Person] });

@@ -34,7 +34,7 @@ const writablePath = (schema, name) => {
 
 const storage = { Boolean: 'Boolean', String: 'String', Int: 'Number', Float: 'Number', DateTime: 'Date', Date: 'Date', Time: 'Date' };
 
-// Validate the declared allowlist at schema creation and the actual assignment
+// Check candidate patch fields at schema creation and the actual assignment
 // again before writing. A supplied model can change after startup.
 export const assertUpdateManyPaths = (Model, type, names, versioned) => {
   const fields = type.getFields();

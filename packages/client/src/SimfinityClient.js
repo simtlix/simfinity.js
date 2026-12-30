@@ -510,7 +510,7 @@ export default class SimfinityClient {
     // and job roots callable as custom mutations before matching entity suffixes.
     const result = mutationInfo.returnType.name;
     if (result === 'MutationJobHandle' && name.endsWith('Async') && mutationInfo.args.some(a => a.name === 'idempotencyKey')) return;
-    if (result === 'UpdateManyResult' && name.startsWith('updateMany')
+    if (name.startsWith('updateMany') && /^UpdateManyResult(?:[2-9]|[1-9]\d+)?$/.test(result)
       && mutationInfo.args.some(a => a.name === 'where') && mutationInfo.args.some(a => a.name === 'patch')) return;
     for (const kind of ['add', 'update', 'delete']) {
       if (mutationInfo.description === kind && name.startsWith(kind) && knownTypeNames.includes(mutationInfo.returnType.name)) {

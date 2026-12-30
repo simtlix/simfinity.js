@@ -31,7 +31,7 @@ const yoga = createYoga({ schema, plugins: [authPlugin] });
 1. On `onSchemaChange({ schema })`, first checks every non-`__` type against the local graphql classes; a type from another graphql copy throws `TypeError` in every NODE_ENV, before any field is wrapped, and the schema is not marked processed. It then iterates all types in `schema.getTypeMap()`
 2. Skips non-`GraphQLObjectType` types, `__`-prefixed introspection types and Simfinity's `extensions` metadata types (matched by identity through `__Field`) unless the permission map names them
 3. For each field, looks up rules from the permission map via `getFieldRules()`
-4. Wraps `field.resolve` in-place (mutates the schema, no rebuild); under `ALLOW`, a field with no rule and no `simfinityQuery` paths keeps its resolver
+4. Wraps `field.resolve` in place. Under `ALLOW`, ordinary fields without a rule or `simfinityQuery` paths keep their resolvers. Generated set writes always require a check.
 5. Wraps each field once per plugin instance (a `WeakMap` of installed wrappers), because schemas built from the same types share field objects; a wrapper passes through only when `info.schema` was processed by another auth plugin instance and not by its own; schemas no instance processed keep enforcing
 
 **`defaultPolicy`**: exactly `'DENY'` (default) or `'ALLOW'`, applied only when no exact or wildcard rule is configured. Factories throw `TypeError` for other values and for malformed permission maps or configured rules. A configured `null`, `undefined`, unknown object, or empty rule array cannot fall back to the default policy.
@@ -68,6 +68,8 @@ const permissions = {
 1. Check `permissions[typeName][fieldName]` (exact match)
 2. Fall back to `permissions[typeName]['*']` (wildcard)
 3. If neither exists, return `null` (applies `defaultPolicy`)
+
+**Breaking change after 3.25.0 (unreleased).** [Generated set updates](../../docs/guide/server-side-operations.md#update-a-matching-set) require an exact rule in every installed native plugin. Identify the root by `simfinityMutation.operation === 'update_many'` and its async sibling by following `simfinityAsync.source` to that marker. Never infer this from a name. Record a denial for a missing exact rule before the `ALLOW` shortcut so wildcard and default grants cannot authorize either path. Check the async rule at submission and both rules with fresh authority at execution. Preserve the ordinary update, list and client filter and patch path checks. Always intersect the caller filter with the effective list scope (`scope.find`) and any extra `scope.update_many` restrictions. Reject predicates that cannot compile into the single write.
 
 Each rule receives `(parent, args, ctx, info)`. Only `true` or `undefined` grants access; all other results deny, including `null`, zero, empty strings, and truthy objects. Throwing denies with an error. This applies equally to direct functions, `composeRules`, `anyRule`, and `createRule`, including async results. Composition helpers and `createRule` reject nonfunction arguments at creation; `composeRules` and `anyRule` also reject an empty rule list.
 

@@ -29,7 +29,7 @@ mutation {
 
 Nested inputs follow the relationship's storage model: embedded objects accept their fields, references accept `{ id }`, and referenced collections accept `added`, `updated`, and `deleted`. See [relationships](./relationships). To bound how many nested collection operations one mutation may carry, see [limit nested collection operations](#limit-nested-collection-operations). To write a parent and its children, such as an order and its lines, in one transaction from server code, see [server-side operations](./server-side-operations#write-a-parent-and-its-children-together).
 
-For a uniform change by filter, see [scoped set updates](./server-side-operations#update-a-matching-set). To submit a generated operation and check a receipt later, see [asynchronous native mutations](./server-side-operations#asynchronous-native-mutations). Both options require 3.25.0 or later.
+For a uniform change by filter, see [scoped set updates](./server-side-operations#update-a-matching-set). To submit a generated operation and check a receipt later, see [asynchronous native mutations](./server-side-operations#asynchronous-native-mutations). Both features arrived in 3.25.0. The unreleased set update syntax [changes the configuration](../resources/compatibility#unreleased-set-updates).
 
 ## Update selected fields
 

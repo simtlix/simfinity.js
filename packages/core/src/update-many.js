@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import {
-  GraphQLInputObjectType, GraphQLInt, GraphQLNonNull, GraphQLObjectType, getNullableType, isEnumType,
+  GraphQLInputObjectType, GraphQLInt, GraphQLNonNull, GraphQLObjectType, getNamedType, getNullableType, isEnumType,
 } from 'graphql';
 import { requireNativeAuth } from './auth/native.js';
 import { authorizeOperation } from './auth/operation-entries.js';
@@ -8,7 +8,7 @@ import SimfinityError from './errors/simfinity.error.js';
 import { effectiveScalarName, isEmptinessOperator, isQueryOperator, takesListValue } from './query-operators.js';
 import { getFieldStorageName, getListShape, isVirtualField, normalizeConnectionField } from './relation-storage.js';
 
-const invalid = reason => new SimfinityError(`Invalid updateMany option: ${reason}`, 'INVALID_SCHEMA_OPTIONS', 500);
+const invalid = reason => new SimfinityError(`Invalid updateMany extension: ${reason}`, 'INVALID_SCHEMA_OPTIONS', 500);
 const unsupported = () => new SimfinityError('Expected a complete set predicate on stored scalar fields', 'UNSUPPORTED_QUERY', 400);
 const invalidPatch = () => new SimfinityError('Expected non-null assignments on eligible fields', 'INVALID_INPUT', 400);
 const plain = value => value && typeof value === 'object' && [null, Object.prototype].includes(Object.getPrototypeOf(value));
@@ -17,36 +17,46 @@ const list = value => Array.isArray(value) && value.length > 0;
 const scalar = value => typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value);
 const writable = ['String', 'Boolean', 'Int', 'Float'];
 
-export const readSetOptions = options => {
-  if (options === undefined) return null;
-  if (!plain(options) || !Object.keys(options).length) throw invalid('expected an entity map');
-  return Object.entries(options).map(([name, spec]) => {
-    if (!only(spec, ['fields', 'scope', 'updatedAt']) || !list(spec.fields)
-      || spec.fields.some(field => typeof field !== 'string') || new Set(spec.fields).size !== spec.fields.length
-      || typeof spec.scope !== 'function' || (spec.updatedAt !== undefined && typeof spec.updatedAt !== 'string')) {
-      throw invalid(`expected eligible fields and a write scope for ${name}`);
-    }
-    return { name, fields: [...spec.fields], scope: spec.scope, updatedAt: spec.updatedAt };
-  });
-};
+const requiresIndividualUpdate = ({ controller, gqltype }) => controller?.onUpdating
+  || controller?.onUpdated || controller?.onUpdateCommitted || gqltype.extensions.validations?.UPDATE?.length;
 
-const checkLifecycle = ({ controller, gqltype }) => {
-  if (controller?.onUpdating || controller?.onUpdated || controller?.onUpdateCommitted
-    || gqltype.extensions.validations?.UPDATE?.length) throw invalid(`${gqltype.name} requires individual updates`);
+// A model may have both ordinary paths and paths whose storage validators,
+// setters or other invariants require individual updates. Only the adapter's
+// explicit unsupported verdict can remove a path or the whole operation.
+const supportedFields = (adapter, type, fields, updatedAt, versioned) => {
+  if (!fields.length || !adapter.assertUpdateManyModel) return fields;
+  const accepts = names => {
+    try {
+      adapter.assertUpdateManyModel(type.model, type.gqltype, updatedAt ? [...names, updatedAt] : names, { versioned });
+      return true;
+    } catch (error) {
+      if (error?.extensions?.code !== 'UNSUPPORTED_UPDATE_MANY') throw error;
+      return false;
+    }
+  };
+  if (accepts(fields)) return fields;
+  if (fields.length === 1) return [];
+  const supported = fields.filter(name => accepts([name]));
+  return supported.length > 1 && !accepts(supported) ? [] : supported;
 };
 
 // A scalar can name the same storage slot as a singular reference or
 // the child side of another type's collection. Neither is a scalar write.
-const linkNames = (types, target) => {
-  const names = new Set();
+const linkNames = types => {
+  const names = new Map();
+  const add = (type, key) => {
+    if (!names.has(type)) names.set(type, new Set());
+    names.get(type).add(key);
+  };
   for (const { gqltype } of Object.values(types)) {
     for (const field of Object.values(gqltype.getFields())) {
       const relation = field.extensions.relation;
       if (!relation || relation.embedded) continue;
       const listShape = getListShape(field.type);
-      if (!listShape && gqltype === target) names.add(getFieldStorageName(field.name, field));
-      if (listShape?.itemType === target) {
-        names.add(normalizeConnectionField(target, relation.connectionField || field.name).storageFieldName);
+      if (!listShape) add(gqltype, getFieldStorageName(field.name, field));
+      else {
+        const target = listShape.itemType;
+        add(target, normalizeConnectionField(target, relation.connectionField || field.name).storageFieldName);
       }
     }
   }
@@ -94,67 +104,117 @@ const checkGroup = (group, storage, depth = 1) => {
   }
 };
 
-const combine = (read, caller, write, storage) => {
-  if (!plain(read)) throw unsupported();
-  for (const [key, value] of Object.entries(read)) {
+// A scope mutates native query arguments. Keep its own AND/OR tree and
+// direct scalar terms together, independently of the original caller filter.
+const asGroup = (args, storage) => {
+  if (!plain(args)) throw unsupported();
+  const group = {};
+  for (const [key, value] of Object.entries(args)) {
     if (key === 'AND' || key === 'OR') {
       if (!list(value)) throw unsupported();
-      for (const group of value) checkGroup(group, storage);
+      for (const child of value) checkGroup(child, storage);
+      group[key] = value;
     } else {
       if (!only(value, ['operator', 'value']) || ['pagination', 'sort'].includes(key)) throw unsupported();
       checkCondition(key, value, storage);
+      (group.conditions ??= []).push({ field: key, ...value });
     }
   }
-  checkGroup(write, storage);
-  const and = [...(read.AND ?? [])];
-  if (!isDeepStrictEqual(and[0], caller)) and.push(caller);
-  return { ...read, AND: [...and, write] };
+  return group;
 };
 
-const resultType = () => new GraphQLObjectType({
-  name: 'UpdateManyResult',
+const combine = (read, caller, write, storage) => {
+  asGroup(read, storage);
+  const and = [...(read.AND ?? [])];
+  if (!isDeepStrictEqual(and[0], caller)) and.push(caller);
+  if (write) {
+    const policy = asGroup(write, storage);
+    if (!Object.keys(policy).length) throw unsupported();
+    and.push(policy);
+  }
+  return { ...read, AND: and };
+};
+
+const resultType = name => new GraphQLObjectType({
+  name,
   fields: { matchedCount: { type: new GraphQLNonNull(GraphQLInt) }, modifiedCount: { type: new GraphQLNonNull(GraphQLInt) } },
 });
 
-export const addSetUpdates = ({ mutation, query, adapter, options, types, updates, group,
-  isProtected, hasApplicationResolver, prepareRead, executeMiddleware, materializeModel, assertQueryConditions, afterCommit }) => {
-  if (!mutation || typeof adapter.updateMany !== 'function') throw invalid('expected an adapter with set updates');
+export const addSetUpdates = ({ mutation, query, adapter, getScope, prepared, generatedTypeNames, types, updates, group,
+  registeredMutations, generatedMutationNames, asyncMutations, isProtected, hasApplicationResolver, prepareRead, executeMiddleware,
+  materializeModel, assertQueryConditions, afterCommit }) => {
+  if (!mutation || !query || typeof adapter.updateMany !== 'function') return null;
   const config = mutation.toConfig();
-  const result = resultType();
-  for (const { name, fields, scope, updatedAt } of options) {
-    const type = types[name];
-    const update = updates[name];
-    const gqltype = type?.gqltype;
-    const root = `updateMany${type?.simpleEntityEndpointName}`;
-    const original = `update${type?.simpleEntityEndpointName}`;
-    const marker = config.fields[original]?.extensions?.simfinityMutation;
-    const source = query.getFields()[type?.listEntitiesEndpointName];
-    const listQuery = source?.extensions.simfinityQuery;
-    if (!gqltype || !update || marker?.operation !== 'update' || marker.typeName !== name
-      || listQuery?.operation !== 'find' || listQuery.typeName !== name || listQuery.view || Object.hasOwn(config.fields, root)) {
-      throw invalid(`expected generated list and update roots for ${name} and a free ${root} name`);
+  // One permission map can serve multiple inclusion lists. Never repurpose
+  // a grant for an omitted custom or ordinary operation (or its submission).
+  const reserved = new Set([...Object.keys(config.fields), ...Object.keys(registeredMutations)]);
+  for (const type of Object.values(types)) {
+    if (type.endpoint) for (const key of generatedMutationNames(type)) reserved.add(key);
+  }
+  const submissions = new Set([...reserved].map(key => `${key}Async`));
+  for (const type of Object.values(types)) {
+    if (type.endpoint) submissions.add(`updateMany${type.simpleEntityEndpointName}Async`);
+  }
+  let result;
+  let names;
+  let references;
+  for (const [name, type] of Object.entries(types)) {
+    const { gqltype, simpleEntityEndpointName } = type;
+    const declaration = gqltype.extensions.updateMany;
+    if (declaration === false) continue;
+    if (declaration !== undefined && (!only(declaration, ['updatedAt']) || typeof declaration.updatedAt !== 'string')) {
+      throw invalid(`${name} expects false or a managed updatedAt field`);
     }
-    checkLifecycle(type);
-    afterCommit.validate(type.controller, true);
+    const updatedAt = declaration?.updatedAt;
+    const update = updates[name];
+    const root = `updateMany${simpleEntityEndpointName}`;
+    const original = `update${simpleEntityEndpointName}`;
+    const marker = config.fields[original]?.extensions?.simfinityMutation;
+    const source = query.getFields()[type.listEntitiesEndpointName];
+    const listQuery = source?.extensions.simfinityQuery;
+    if (!update || marker?.operation !== 'update' || marker.typeName !== name
+      || listQuery?.operation !== 'find' || listQuery.typeName !== name || listQuery.view
+      || requiresIndividualUpdate(type)) continue;
+    if (reserved.has(root) || submissions.has(root) || (asyncMutations && reserved.has(`${root}Async`))) continue;
+
     const storage = key => storageType(gqltype, key, hasApplicationResolver);
-    const links = linkNames(types, gqltype);
-    if (fields.some(key => links.has(key)) || links.has(updatedAt)) throw invalid(`${name} cannot set a relationship key`);
+    references ??= linkNames(types);
+    const links = references.get(gqltype);
+    const properties = gqltype.getFields();
+    if (updatedAt !== undefined && (!updatedAt || links?.has(updatedAt) || storage(updatedAt)?.name !== 'DateTime'
+      || !properties[updatedAt].extensions.readOnly || properties[updatedAt].extensions.updateMany !== undefined)) {
+      throw invalid('updatedAt must name a read-only DateTime without a set exclusion');
+    }
     const inputs = update.inputType.getFields();
+    const candidates = Object.keys(inputs).filter(key => {
+      const field = properties[key];
+      if (!field || links?.has(key) || ['id', 'version'].includes(key) || key.startsWith('_')
+        || (key === 'state' && type.stateMachine) || field.extensions.readOnly) return false;
+      if (field.extensions.updateMany !== undefined && field.extensions.updateMany !== false) {
+        throw invalid(`${name}.${key} expects false`);
+      }
+      if (field.extensions.updateMany === false) return false;
+      const stored = storage(key);
+      return stored && (isEnumType(stored) || writable.includes(effectiveScalarName(stored)));
+    });
+    // Variants add virtual outputs only. Reuse the original storage eligibility
+    // and type identity while rebuilding the member's own roots and grants.
+    const storageOwner = prepared ? prepared.getType(name) : gqltype;
+    const base = prepared?.getMutationType()?.getFields()[root];
+    if (prepared && base?.extensions.simfinityMutation?.operation !== 'update_many') continue;
+    const basePatch = base && getNamedType(base.args.find(arg => arg.name === 'patch').type).getFields();
+    const fields = prepared ? candidates.filter(key => basePatch && Object.hasOwn(basePatch, key))
+      : supportedFields(adapter, type, candidates, updatedAt, isProtected(gqltype));
+    if (!fields.length) continue;
+    afterCommit.validate(type.controller, true);
+    names ??= generatedTypeNames(query, mutation);
+    result ??= resultType(names.available('UpdateManyResult'));
     const patchType = new GraphQLInputObjectType({
-      name: `${name}SetPatch`,
-      fields: Object.fromEntries(fields.map(key => {
-        const stored = storage(key);
-        if (!stored || !inputs[key] || ['id', 'version'].includes(key) || key.startsWith('_')
-          || (key === 'state' && type.stateMachine) || gqltype.getFields()[key].extensions.readOnly
-          || (!isEnumType(stored) && !writable.includes(effectiveScalarName(stored)))) throw invalid(`${name}.${key} is not eligible`);
-        return [key, { type: getNullableType(inputs[key].type) }];
-      })),
+      name: names.available(`${name}SetPatch`),
+      fields: Object.fromEntries(fields.map(key => [key, { type: getNullableType(inputs[key].type) }])),
     });
-    if (updatedAt !== undefined && (storage(updatedAt)?.name !== 'DateTime'
-      || !gqltype.getFields()[updatedAt].extensions.readOnly)) throw invalid('updatedAt must name a read-only DateTime');
-    adapter.assertUpdateManyModel?.(type.model, gqltype, updatedAt ? [...fields, updatedAt] : fields, {
-      versioned: isProtected(gqltype),
-    });
+    const scopedRead = !!getScope(gqltype, 'find');
+    const scopedWrite = !!getScope(gqltype, 'update_many');
     source.extensions.simfinitySetSource = {};
     config.fields[root] = {
       description: `Apply a uniform patch to the writable ${name} records matching the scoped filter.`,
@@ -177,16 +237,22 @@ export const addSetUpdates = ({ mutation, query, adapter, options, types, update
         await executeMiddleware(params);
         if (params.args !== input) throw invalidPatch();
         return adapter.withTransaction(null, async session => {
-          checkLifecycle(type);
+          if (requiresIndividualUpdate(type) || gqltype.extensions.updateMany === false
+            || (updatedAt && properties[updatedAt].extensions.updateMany !== undefined)
+            || keys.some(key => properties[key].extensions.updateMany !== undefined)) throw invalidPatch();
+          if (scopedRead && !getScope(gqltype, 'find')) throw unsupported();
           const read = await prepareRead(type, { AND: [structuredClone(caller)] }, context, 'find');
-          const write = await scope({ context, session, patch });
+          const scope = getScope(gqltype, 'update_many');
+          if (scopedWrite && !scope) throw unsupported();
+          const write = scope && {};
+          if (scope) await scope({ type, operation: 'update_many', args: write, context, session, patch });
           const filter = combine(read.args, caller, write, storage);
           assertQueryConditions(gqltype, filter, 'find');
           const { modelArgs } = await materializeModel(patch, gqltype, null, 'UPDATE', session);
           if (!isDeepStrictEqual(modelArgs, patch)) throw invalidPatch();
           if (updatedAt) modelArgs[updatedAt] = new Date();
           const versioned = isProtected(gqltype);
-          const { matchedCount, modifiedCount } = await adapter.updateMany(type.model, gqltype, filter, modelArgs, session, { versioned });
+          const { matchedCount, modifiedCount } = await adapter.updateMany(type.model, storageOwner, filter, modelArgs, session, { versioned });
           if (!Number.isInteger(matchedCount) || !Number.isInteger(modifiedCount) || matchedCount > 2147483647
             || modifiedCount < 0 || modifiedCount > matchedCount || (versioned && modifiedCount !== matchedCount)) {
             throw new SimfinityError('Invalid set update counts', 'DATABASE_ERROR', 500);
@@ -200,5 +266,5 @@ export const addSetUpdates = ({ mutation, query, adapter, options, types, update
       },
     };
   }
-  return new GraphQLObjectType(config);
+  return result ? new GraphQLObjectType(config) : null;
 };

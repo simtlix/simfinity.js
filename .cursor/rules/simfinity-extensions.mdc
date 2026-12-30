@@ -148,6 +148,10 @@ const BookType = new GraphQLObjectType({
 
 Type-level validators run after all field-level validators, receiving the full args and materialized model.
 
+### `extensions.updateMany`
+
+On a type, `false` suppresses both set roots. On a field, `false` blocks client set assignments only. The type can name a managed read-only DateTime with `{ updatedAt: 'updatedAt' }`. Apply the ordinary list scope and any optional additive `scope.update_many` predicate in the same statement. Require exact native grants. See the [guide](../../docs/guide/server-side-operations.md#update-a-matching-set).
+
 ### `extensions.scope`
 
 ```javascript
@@ -166,7 +170,7 @@ const BookType = new GraphQLObjectType({
 });
 ```
 
-`extensions.scope` must be a plain (or null-prototype) object whose keys are `find`, `get_by_id` or `aggregate` and whose values are functions. Misspelled keys (`getById`, `findAll`), non-function values, arrays, bare functions, class instances and `scope: undefined`/`null` throw `INVALID_SCOPE` (500) at `connect()`/`addNoEndpointType()` and `createSchema()`. Scopes are revalidated on every read, so a scope changed into an invalid shape after `createSchema()` fails reads of that type (root, relation and joined paths) instead of being skipped. Omit a key to leave an operation unscoped; compose several restrictions inside one function.
+`extensions.scope` must be a plain (or null-prototype) object whose keys are `find`, `get_by_id`, `aggregate` or `update_many` and whose values are functions. Misspelled keys (`getById`, `findAll`), non-function values, arrays, bare functions, class instances and `scope: undefined`/`null` throw `INVALID_SCOPE` (500) at `connect()`/`addNoEndpointType()` and `createSchema()`. Scopes are revalidated on every read, so a scope changed into an invalid shape after `createSchema()` fails reads of that type (root, relation and joined paths) instead of being skipped. Omit a key to leave an operation unscoped; compose several restrictions inside one function.
 
 Scope functions modify query args in-place to enforce row-level security. The shared runtime calls `executeScope()` before compiling the MongoDB pipeline or PostgreSQL query. Flat scope predicates remain conjoined with caller logical groups; generated non-embedded relationships run target scopes with immutable identity/parent predicates. List, count, aggregate and collection-relation resolvers send the post-middleware `params.args` (the object the scope changed) to the adapter.
 
