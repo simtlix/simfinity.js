@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
-import { GraphQLEnumType, GraphQLID, GraphQLObjectType } from 'graphql';
-import { createRuntime } from '../packages/core/src/index.js';
+import { GraphQLEnumType, GraphQLID, GraphQLObjectType, GraphQLString } from 'graphql';
+import { auth, createRuntime } from '../packages/core/src/index.js';
 import { createOptimisticMemoryAdapter } from './helpers/optimistic-memory-adapter.js';
 import { buildClientDescriptor } from '../packages/descriptor/src/index.js';
 import SimfinityClient from '../packages/client/src/SimfinityClient.js';
@@ -63,6 +63,35 @@ test('discovers legacy state actions when GraphQL type and endpoint names differ
   const client = new SimfinityClient('/g', { fetch: schemaFetch(fixture.schema) }); await client.init();
   const added = await client.add('ClientEntry', { name: 'legacy' }, 'id version');
   expect(await client.transition('ClientEntry', 'close', added.id, { version: 1 }, 'state version')).toEqual({ state: 'CLOSED', version: 2 });
+});
+test.each(['extended', 'standard'])('keeps set writes and job handles out of inferred transitions under %s introspection', async introspection => {
+  const adapter = createOptimisticMemoryAdapter();
+  adapter.mutationJobs = () => ({});
+  adapter.updateMany = () => { throw new Error('Unexpected set write'); };
+  const runtime = createRuntime(adapter);
+  const entity = name => new GraphQLObjectType({
+    name, fields: { id: { type: GraphQLID }, title: { type: GraphQLString } },
+  });
+  const Book = entity('book');
+  runtime.connect(null, Book, 'book', 'books');
+  runtime.connect(null, entity('Async'), 'task', 'tasks');
+  const schema = runtime.createSchema(null, null, null, {
+    transaction: { name: 'saveBooks', types: [Book] },
+    asyncMutations: { namespace: 'test', ownerKey: () => 'single', context: () => ({}) },
+    updateMany: { book: { fields: ['title'], scope: () => ({}) } },
+  });
+  auth.createAuthPlugin({}, { defaultPolicy: 'ALLOW' }).onSchemaChange({ schema });
+  const client = new SimfinityClient('/g', { introspection, fetch: schemaFetch(schema) });
+  await client.init();
+  for (const type of ['book', 'Async']) expect(client.getAvailableTransitions(type)).toEqual([]);
+  for (const name of ['updateManybook', 'updateManybookAsync', 'addbookAsync', 'saveBooksAsync']) {
+    expect(client.getMutations()[name].category).toBe('custom');
+  }
+  const { id } = await client.add('book', { title: 'old' }, 'id');
+  expect(await client.update('book', id, { title: 'new' }, 'title')).toEqual({ title: 'new' });
+  expect(await client.delete('book', id, 'id')).toEqual({ id });
+  expect(await client.transaction([{ addbook: { title: 'next' } }], 'addbook { title }', { name: 'saveBooks' }))
+    .toEqual([{ addbook: { title: 'next' } }]);
 });
 test('transforms protected child deletes even when that child has no mutation roots', async () => {
   const fixture = clientWriteSchema();

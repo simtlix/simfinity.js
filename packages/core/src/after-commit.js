@@ -3,7 +3,7 @@ import SimfinityError from './errors/simfinity.error.js';
 
 const callbackNames = {
   save: 'onSaveCommitted', update: 'onUpdateCommitted', delete: 'onDeleteCommitted',
-  state_changed: 'onTransitionCommitted',
+  state_changed: 'onTransitionCommitted', update_many: 'onUpdateManyCommitted',
 };
 
 // Copy ordinary values without JSON coercion, preserving opaque custom scalar instances.
@@ -48,9 +48,10 @@ export const createAfterCommit = (adapter) => {
     assertSupported();
     publisher = { publish, report };
   };
-  const validate = (controller) => {
+  const validate = (controller, sets = false) => {
     if (publisher) assertSupported();
     for (const name of Object.values(callbackNames)) {
+      if (!sets && name === callbackNames.update_many) continue;
       const callback = controller?.[name];
       if (callback == null) continue;
       if (typeof callback !== 'function') {
@@ -62,11 +63,11 @@ export const createAfterCommit = (adapter) => {
   const queue = ({ typeName, controller, operation, record, args, context, session, action }) => {
     const callbackName = callbackNames[operation];
     const callback = controller?.[callbackName];
-    // A physical delete leaves no candidate for the subscriber's scoped query.
-    // The controller's own onDeleteCommitted callback still runs.
-    const changes = operation === 'delete' ? undefined : publisher;
+    // Neither a physical delete nor a set of counts identifies a candidate
+    // for a subscriber's scoped query. Controller callbacks still run.
+    const changes = operation === 'delete' || operation === 'update_many' ? undefined : publisher;
     if ((!callback && !changes) || record == null) return;
-    validate(controller);
+    validate(controller, operation === 'update_many');
     const reporter = onError;
     let payload;
     let event;
@@ -106,7 +107,7 @@ export const createAfterCommit = (adapter) => {
         }
       }
       if (callback) {
-        payload = { record: snapshot(adapter.toObject(record)), args: operation === 'save' ? snapshot(args) : undefined };
+        payload = { record: snapshot(operation === 'update_many' ? record : adapter.toObject(record)), args: operation === 'save' ? snapshot(args) : undefined };
       }
     } else if (!warned.has(typeName)) {
       warned.add(typeName);

@@ -47,6 +47,7 @@ import { UnauthenticatedError, ForbiddenError, createAuthError } from './errors.
 import { isPolicyExpression, createRuleFromExpression, evaluateExpression } from './expressions.js';
 import { collectQueryPathEntries, walkQueryPath } from '../query-plan.js';
 import { relationFieldOwners } from '../relation-owners.js';
+import { markNativeAuth } from './native.js';
 import { changeRules } from './entity-changes.js';
 import { isThenable } from './thenable.js';
 import {
@@ -248,11 +249,13 @@ const executeRule = async (rule, parent, args, ctx, info) => {
  * condition on an embedded object reads its stored members, so each member path is authorized as a
  * named path is, after it, with the same answer for a field that is both.
  */
-const authorizeQueryPaths = async (permissions, defaultPolicy, schema, query, args, ctx, info) => {
+const authorizeQueryPaths = async (permissions, defaultPolicy, schema, query, args, ctx, info, patchFields = []) => {
   const queriedType = query && schema?.getType?.(query.typeName);
   if (!queriedType) return;
   const checked = new Set();
-  for (const { segments } of collectQueryPathEntries(args, query.operation, { gqltype: queriedType, expandMembers: true })) {
+  const paths = collectQueryPathEntries(args, query.operation, { gqltype: queriedType, expandMembers: true });
+  for (const name of patchFields) paths.push({ segments: [name] });
+  for (const { segments } of paths) {
     const steps = [];
     walkQueryPath(queriedType, segments, (step) => steps.push(step));
     for (const { type, fieldName, field } of steps) {
@@ -516,15 +519,17 @@ export const createAuthPlugin = (permissions, options = {}) => {
     return resolver;
   };
 
-  // The entry of a generated mutation root: the check its wrapper runs, without resolving the root.
-  // The wrapper's grant also authorizes client query paths, but only fields with
-  // extensions.simfinityQuery have them, and generated mutation roots never do (runtime.js
-  // buildMutation), so for these roots granting resolves nothing more.
-  const createOperationEntry = (check) => Object.freeze({
+  // Check a generated root without running its resolver. A set update
+  // needs the same list path checks, extended to the fields it will set.
+  const createOperationEntry = (check, field) => Object.freeze({
     protocol: OPERATION_ENTRY_PROTOCOL,
     isDeferred,
-    async run(parent, args, ctx, info) {
+    async run(parent, args, ctx, info, patchFields) {
       await check(parent, args, ctx, info, () => undefined);
+      if (field.extensions.simfinitySetSource) {
+        await authorizeQueryPaths(permissions, defaultPolicy, info.schema, field.extensions.simfinityQuery,
+          args, ctx, info, patchFields);
+      }
     },
   });
 
@@ -556,7 +561,7 @@ export const createAuthPlugin = (permissions, options = {}) => {
         const wrapped = wrappers.get(field);
         if (wrapped !== undefined && wrapped.resolver === field.resolve) {
           if (isOperationRoot && !hasOperationEntry(field, instanceToken, wrapped.key)) {
-            recordOperationEntry(field, instanceToken, wrapped.key, createOperationEntry(wrapped.check));
+            recordOperationEntry(field, instanceToken, wrapped.key, createOperationEntry(wrapped.check, field));
           }
           continue;
         }
@@ -575,7 +580,7 @@ export const createAuthPlugin = (permissions, options = {}) => {
         const check = createFieldCheck(key, rules);
         const resolver = createFieldResolver(schema, check, query, field.resolve || defaultFieldResolver);
         // The entry is recorded first, so a root this instance wraps always has one.
-        if (isOperationRoot) recordOperationEntry(field, instanceToken, key, createOperationEntry(check));
+        if (isOperationRoot) recordOperationEntry(field, instanceToken, key, createOperationEntry(check, field));
         field.resolve = resolver;
         wrappers.set(field, { resolver, check, key });
       }
@@ -584,6 +589,7 @@ export const createAuthPlugin = (permissions, options = {}) => {
     for (const { sourceRules, check } of subscriptions) sourceRules.push(check);
     processedSchemas.add(schema);
     authorizedSchemas.add(schema);
+    markNativeAuth(schema);
   };
 
   return {

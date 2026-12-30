@@ -11,6 +11,12 @@ import library from '../../package.json';
 
 This documentation covers Simfinity.js **{{ library.version }}**, for **MongoDB and PostgreSQL**. All seven packages, including the JavaScript client, are versioned together (see the [client guide](../guide/client)).
 
+## Unreleased native mutations
+
+[Asynchronous execution](../guide/server-side-operations#asynchronous-native-mutations) requires the native auth plugin and dedicated receipt storage. Enable it before preparing PostgreSQL DDL, then apply and validate the new table. Reserve the job collection on MongoDB. Existing applications that omit the option keep their schemas and storage. Grant the new job and result fields explicitly. Derive a stable, unique `ownerKey(context)` from authenticated server state and reload current permissions with `context(ownerKey)`. The receipt stores this key verbatim, so never use credentials or client input. Retain completed receipts through the client retry window. A pending receipt can outlive its executor. Reconcile uncertain outcomes before resubmitting.
+
+[Scoped set updates](../guide/server-side-operations#update-a-matching-set) require an explicit field allowlist, a write predicate, the generated list and update, and a compatible adapter. Reserve the generated `updateMany` roots, entity patch types and `UpdateManyResult`. Reconcile scoped reads after a batch. Version 3.24.0 rejects both new schema options. Incompatible MongoDB paths can reject schema creation. The published starters keep the synchronous defaults. Use the matching [descriptor](../reference/client-descriptor) and [MCP](../guide/mcp) packages before enabling these roots. Older MCP generators can expose new GraphQL fields as tools.
+
 ## Upgrade to 3.24.0
 
 Version 3.24.0 adds `entityChanges: 'typed'` to [entity change subscriptions](../guide/entity-changes) for MongoDB and PostgreSQL ([#249](https://github.com/simtlix/simfinity.js/issues/249)). Existing schemas keep their behavior. Version 3.23.0 rejects the string with `INVALID_SCHEMA_OPTIONS`. Keep `true` for the original event alone. Omitting the option or using `false` keeps subscriptions disabled.

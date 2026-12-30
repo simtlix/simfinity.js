@@ -28,12 +28,17 @@ export const OPERATION_ENTRY_PROTOCOL = 1;
 
 // The operations of the generated roots a transaction runs; registered mutations, marked
 // custom_mutation, never are operations.
-const GENERATED_OPERATIONS = new Set(['save', 'update', 'delete', 'state_changed']);
+// Async handles and opted-in transaction roots need the identical checks
+// at execution, without becoming eligible as transaction operations.
+const markerOf = field => field?.extensions?.simfinityMutation ?? field?.extensions?.simfinityAsync
+  ?? field?.extensions?.simfinitySetSource;
+const GENERATED_OPERATIONS = new Set(['save', 'update', 'delete', 'state_changed', 'update_many']);
 
-// Whether a field is a generated mutation root, by its extensions.simfinityMutation marker.
+// A set update also needs the grants of its generated list without reading any rows.
 export const isGeneratedMutationRoot = (field) => {
-  const marker = field?.extensions?.simfinityMutation;
-  return marker !== null && typeof marker === 'object' && GENERATED_OPERATIONS.has(marker.operation);
+  const marker = markerOf(field);
+  return marker !== null && typeof marker === 'object' && (GENERATED_OPERATIONS.has(marker.operation)
+    || marker === field.extensions.simfinityAsync || marker === field.extensions.simfinitySetSource);
 };
 
 // The entries Map of a generated root, created on first use in a non-enumerable property that cannot
@@ -41,7 +46,7 @@ export const isGeneratedMutationRoot = (field) => {
 // non-extensible marker): the root's own wrapper still applies its rules, and authorizeOperation denies
 // operations on it. Anything else under the key is an error, never overwritten.
 const entriesOf = (field) => {
-  const marker = field.extensions.simfinityMutation;
+  const marker = markerOf(field);
   if (!Object.hasOwn(marker, OPERATION_EVALUATORS)) {
     if (!Object.isExtensible(marker)) return undefined;
     Object.defineProperty(marker, OPERATION_EVALUATORS, { value: new Map() });
@@ -71,7 +76,7 @@ export const recordOperationEntry = (field, instanceToken, permissionKey, entry)
 
 // Whether the pair has an entry on the root.
 export const hasOperationEntry = (field, instanceToken, permissionKey) => {
-  const entries = field.extensions.simfinityMutation[OPERATION_EVALUATORS];
+  const entries = markerOf(field)[OPERATION_EVALUATORS];
   return entries instanceof Map && findPair(entries, instanceToken, permissionKey) !== undefined;
 };
 
@@ -86,8 +91,8 @@ export const hasOperationEntry = (field, instanceToken, permissionKey) => {
  * root with no entries passes, as a root no instance wrapped does when called directly.
  * @returns {Promise<void>}
  */
-export const authorizeOperation = async (rootField, parent, args, ctx, info) => {
-  const marker = rootField.extensions?.simfinityMutation;
+export const authorizeOperation = async (rootField, parent, args, ctx, info, patchFields) => {
+  const marker = markerOf(rootField);
   if (marker === null || typeof marker !== 'object') return;
   const key = `${info.parentType.name}.${rootField.name}`;
   if (!Object.hasOwn(marker, OPERATION_EVALUATORS)) {
@@ -106,6 +111,6 @@ export const authorizeOperation = async (rootField, parent, args, ctx, info) => 
   };
   for (const entry of latestFirst) {
     if (entry.isDeferred(info.schema)) continue;
-    await entry.run(parent, args, ctx, operationInfo);
+    await entry.run(parent, args, ctx, operationInfo, patchFields);
   }
 };

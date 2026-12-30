@@ -343,3 +343,10 @@ export const readDeleteTarget = (value, { protectedType, path = 'input' } = {}) 
   if (version === undefined) throw requiredValueError(`${path}.version`);
   return { id, version };
 };
+
+// Copy only the generated field's coerced arguments, preserving enum identity.
+export const snapshotArguments = (args, fields) => Object.fromEntries(
+  fields.filter(field => Object.hasOwn(args, field.name)).map(({ name, type }) => [
+    name, walkValue(args[name], type, name, createWalkState({ mode: 'coerced' }), {}),
+  ]),
+);

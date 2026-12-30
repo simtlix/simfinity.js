@@ -79,6 +79,8 @@ For builds and hosting, see the [website maintainer guide](docs/.vitepress/READM
   - [Custom Queries](#custom-queries)
   - [Named Views](#named-views)
   - [Custom Mutations](#custom-mutations)
+  - [Asynchronous mutations](#asynchronous-mutations)
+  - [Scoped set updates](#scoped-set-updates)
   - [Transaction mutation](#transaction-mutation)
   - [Working with Existing Mongoose Models](#working-with-existing-mongoose-models)
   - [Programmatic Data Access](#programmatic-data-access)
@@ -256,7 +258,7 @@ const schema = simfinity.createSchema(
   includedQueryTypes,     // Optional: Array of types to include in queries
   includedMutationTypes,  // Optional: Array of types to include in mutations
   includedCustomMutations, // Optional: Array of custom mutation names to include
-  { includedCustomQueries, transaction, entityChanges } // Optional schema options
+  { includedCustomQueries, transaction, entityChanges, asyncMutations, updateMany } // Optional schema options
 );
 ```
 
@@ -2882,6 +2884,51 @@ Include types in the schema without generating endpoints. See the [detailed guid
 simfinity.addNoEndpointType(AddressType);
 ```
 
+### Asynchronous mutations
+
+In source after 3.24.0, `createSchema(null, null, null, { asyncMutations: { namespace, ownerKey, context } })` adds typed siblings to generated mutations. The host derives a stable, opaque `ownerKey(context)` from authenticated server state. Simfinity stores the key verbatim and checks it on every poll. Never use credentials or client input as the key. At execution, `context(ownerKey)` loads fresh authority for that same owner. Install the native auth plugin. Execution stays in the accepting server. Transactions remain atomic.
+
+```graphql
+mutation Start($key: ID!) {
+  addserieAsync(input: { name: "Pilot" }, idempotencyKey: $key) { jobId }
+}
+query Progress($id: ID!) {
+  mutationJob(jobId: $id) {
+    status total committed errorCode results { operationIndex operation id }
+  }
+}
+```
+
+Generate a fresh UUIDv4 per action. Retrying the same submission with this optional key recovers the handle while the receipt exists. Selecting a result ID checks current list visibility. A missing delete counts as zero. A stopped process leaves no replayable input. Reconcile pending or unknown work before starting another action. See [setup, grants, outcomes and retention](docs/guide/server-side-operations.md#asynchronous-native-mutations).
+
+### Scoped set updates
+
+In source after 3.24.0, enable a uniform scalar assignment with the fourth schema argument. For a `Contact` registered as `contact` and `contacts`, install the native auth plugin, grant the list, update, set and field permissions, and supply a trusted write predicate.
+
+```js
+const schema = api.createSchema(null, null, null, {
+  updateMany: {
+    Contact: {
+      fields: ['description'],
+      scope: ({ context }) => ({ conditions: [
+        { field: 'workspace', value: context.workspace.id },
+        { field: 'editable', value: true },
+      ] }),
+    },
+  },
+});
+```
+
+```graphql
+mutation {
+  updateManycontact(where: {conditions: [{field: "kind", value: "company"}]}, patch: {description: "Annual review"}) {
+    matchedCount modifiedCount
+  }
+}
+```
+
+The caller filter, list scope and write predicate constrain a single database update. Protected versions advance together. Use ordinary writes for per-record hooks or relationships. With `asyncMutations`, `updateManycontactAsync` returns a job ID and the committed receipt includes the counts. See [eligibility, permissions and batch callbacks](docs/guide/server-side-operations.md#update-a-matching-set).
+
 ### Transaction mutation
 
 Each root mutation runs in its own transaction. To run several generated mutations, of several types, in one database transaction, opt in when building the schema (available since 3.16.0):
@@ -2979,7 +3026,7 @@ Plugin 0.6.0 adds to `valid-model-schema` the embedded-value rule that Simfinity
 
 ## 🤖 MCP Generation
 
-Simfinity can automatically expose every generated GraphQL operation as a [Model Context Protocol](https://modelcontextprotocol.io) (MCP) tool. For each connected type you get one MCP tool per generated query and mutation — exactly mirroring the GraphQL surface:
+Simfinity can expose eligible GraphQL operations as [Model Context Protocol](https://modelcontextprotocol.io) (MCP) tools. Generated asynchronous submissions, `mutationJob` and scoped set updates stay GraphQL-only. Upgrade MCP alongside the runtime before enabling these options. The ordinary generated operations map to the following tools.
 
 | GraphQL operation | MCP tool name |
 | --- | --- |

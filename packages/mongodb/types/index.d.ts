@@ -40,6 +40,9 @@ export {
 } from '@simtlix/simfinity-core';
 export type {
   AfterCommitErrorDetails,
+  AsyncMutationOptions,
+  UpdateManyOptions,
+  UpdateManyResult,
   AfterCommitOptions,
   CommittedControllerCallbacks,
   AuthPluginOptions,

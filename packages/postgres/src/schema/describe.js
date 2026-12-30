@@ -3,6 +3,7 @@ import { planRelationalSchema } from '@simtlix/simfinity-sql';
 import { queryFunctions } from '../query/functions.js';
 import { constraintBuilder, withLayouts } from './constraints.js';
 import { identifier, literal, generatedName, invalid } from './sql.js';
+import { MUTATION_JOBS_TABLE } from '../mutation-jobs.js';
 
 const scalarTypes = { ID: 'uuid', Version: 'bigint', String: 'text', Enum: 'text', Int: 'integer', Float: 'double precision', Boolean: 'boolean', DateTime: 'timestamp with time zone', Embedded: 'jsonb' };
 const physicalType = (column) => `${scalarTypes[column.scalar]}${column.list ? '[]' : ''}`;
@@ -72,6 +73,7 @@ export const describeRelationalSchema = (plan, options) => {
     table.foreignKeys = structuredClone(logical.foreignKeys);
     table.indexes = logical.indexes.map(({ name, columns, unique, nullsEqual }) => ({ name, columns: [...columns], unique, nullsNotDistinct: nullsEqual }));
   }
+  if (plan.mutationJobs) addColumn(addTable(MUTATION_JOBS_TABLE), { name: 'job', type: 'jsonb', nullable: false });
   const constraints = constraintBuilder(schema, tables, { addTable, addColumn, addReference, addIndex, addCheck });
   for (const item of plan.checkOrder) {
     const table = tables.find((entry) => entry.name === item.table);
@@ -127,6 +129,7 @@ export const describeRelationalSchema = (plan, options) => {
 };
 
 /** Compile GraphQL storage metadata into the compatible PostgreSQL description. */
-export const describeDatabase = (registrations, { schema = 'public', refreshTriggers, ownerIndexes } = {}) => describeRelationalSchema(planRelationalSchema(describeModels(registrations), {
-  schema, naming: { validateIdentifier: identifier, generatedName },
-}), { refreshTriggers, ownerIndexes });
+export const describeDatabase = (registrations, { schema = 'public', refreshTriggers, ownerIndexes, mutationJobs = false } = {}) => describeRelationalSchema({
+  ...planRelationalSchema(describeModels(registrations), { schema, naming: { validateIdentifier: identifier, generatedName } }),
+  mutationJobs,
+}, { refreshTriggers, ownerIndexes });

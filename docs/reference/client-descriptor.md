@@ -68,7 +68,7 @@ schema transformations or schema-cloning middleware supported.
 | `types` | Reachable types, including inputs, scalars, interfaces and union members. Introspection-only types are excluded. |
 
 Operations have `operation`, entity `type` (or `null`), `args`, `returns` and
-`description`. Kinds are `get`, `list`, `aggregate`, `add`, `update`, `delete`,
+`description`. The 3.24.0 kinds are `get`, `list`, `aggregate`, `add`, `update`, `delete`,
 `transition`, `transaction`, `customQuery` and `customMutation`. Transitions also carry `action`,
 `from` and `to`. Descriptions that are generated CRUD placeholders become `null`;
 custom descriptions are preserved.
@@ -80,6 +80,20 @@ operation input is `isOneOf: true`, and its result type is an ordinary object,
 not an entity. A user-registered mutation retains `customMutation`, even if its
 name is `transaction`. This extends format version 1; clients that exhaustively
 handle operation kinds must accept `transaction`. See the [transaction mutation](../guide/mutations#run-several-mutations-in-one-transaction).
+
+The opt-ins in source after 3.24.0 add three operation kinds to format version 1.
+Update any exhaustive list of kinds before enabling them.
+
+| `operation` | Example root | Entity `type` and metadata |
+| --- | --- | --- |
+| `updateMany` | `updateManybook` | The target type, here `Book`. Read `args` for the filter and the explicit patch input. |
+| `asyncMutation` | `updateManybookAsync` | `source` names the original mutation, here `updateManybook`. The entity matches that root, or is `null` for a transaction. |
+| `mutationJob` | `mutationJob` | `null`. The query reads a receipt for the current owner. |
+
+These fields do not replace the ordinary CRUD endpoints or add duplicate state actions.
+The descriptor records their GraphQL arguments and results. It contains no job data or permission decisions.
+See [asynchronous mutations](../guide/server-side-operations#asynchronous-native-mutations)
+and [scoped set updates](../guide/server-side-operations#update-a-matching-set).
 
 Type `kind` is `entity`, `object`, `interface`, `union`, `input`, `enum` or `scalar`.
 Entities expose the available `endpoints` and `stateMachine`. Registered types

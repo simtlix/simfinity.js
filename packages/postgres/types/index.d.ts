@@ -17,6 +17,9 @@ export {
 export type {
   AfterCommitErrorDetails,
   AfterCommitOptions,
+  AsyncMutationOptions,
+  UpdateManyOptions,
+  UpdateManyResult,
   CommittedControllerCallbacks,
   AuthPluginOptions,
   AuthRule,
@@ -146,7 +149,7 @@ export interface DatabasePool {
  * Low-level describer for any registrations. `options.schema` defaults to `public`, not to the schema
  * of a configured runtime; pass the schema given to configure() or createPostgres().
  */
-export function describeDatabase(registrations: ModelRegistration[], options?: { schema?: string } & Pick<PostgresConfiguration, 'refreshTriggers' | 'ownerIndexes'>): DatabaseDescription;
+export function describeDatabase(registrations: ModelRegistration[], options?: { schema?: string; mutationJobs?: boolean } & Pick<PostgresConfiguration, 'refreshTriggers' | 'ownerIndexes'>): DatabaseDescription;
 /** Describes the default module instance in its configured schema, after configure/connect/createSchema. */
 export function describeDatabase(): DatabaseDescription;
 /** Accepts a trusted description produced by describeDatabase. */

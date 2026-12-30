@@ -8,6 +8,8 @@ import {
 } from './mutation-limits.js';
 import { changeProbe, createEntityChanges } from './entity-changes.js';
 import { registerChangeFields } from './auth/entity-changes.js';
+import { addSetUpdates, readSetOptions } from './update-many.js';
+import { addAsyncMutations, AsyncOperationFailure, readAsyncOptions } from './async-mutations.js';
 import { createAfterCommit } from './after-commit.js';
 import {
   GraphQLObjectType, GraphQLString, GraphQLID, GraphQLSchema, GraphQLList,
@@ -38,6 +40,7 @@ import {
 } from './query-emptiness.js';
 import { relationFieldOwners } from './relation-owners.js';
 import { discardThenable, isThenable } from './auth/thenable.js';
+import { registerNativeSchema } from './auth/native.js';
 import { authorizeOperation } from './auth/operation-entries.js';
 import {
   assertPlainConnectionField, embeddedValueRelationError, getFieldStorageName, getListShape, isVirtualField, markStoredIdentity,
@@ -2108,7 +2111,7 @@ const runOperation = async ({ Model, gqltype, controller }, operation, attemptAr
 // other operation passes its input, which attemptInputs copies. Either way, a retry checks the version
 // the request sent.
 const executeOperation = (Model, gqltype, controller, args, operation, actionField,
-  session, context, inputType, actionName) => {
+  session, context, inputType, actionName, finish) => {
   const limit = getMaxNestedOperations();
   if (limit !== null && operation !== operations.DELETE) assertNestedOperations(gqltype, args, limit);
   if (operation !== operations.DELETE) assertCollectionWrites(gqltype, args);
@@ -2118,8 +2121,12 @@ const executeOperation = (Model, gqltype, controller, args, operation, actionFie
   else if (versioned) nextInput = () => ({ ...args });
   return adapter.withTransaction(
     session,
-    async (mySession) => runOperation({ Model, gqltype, controller }, operation, nextInput(), mySession, context,
-      actionField, actionName),
+    async (mySession) => {
+      const result = await runOperation({ Model, gqltype, controller }, operation, nextInput(), mySession, context,
+        actionField, actionName);
+      if (finish) await finish(mySession, result);
+      return result;
+    },
     Model,
   );
 };
@@ -3274,6 +3281,9 @@ const buildRegisteredOperationField = (entry, registration, operation) => {
   return field;
 };
 
+// GraphQL supplies four resolver arguments. Only a generated async sibling
+// passes a fifth, finish(session, result), to record success in the same
+// transaction as the write. On retries only the committing attempt survives.
 // Every generated mutation field carries extensions.simfinityMutation with its operation (and, for
 // a state-machine action, the action and its from/to states), so tools such as the MCP package can
 // classify it without guessing from its name. Extensions do not appear in SDL or introspection.
@@ -3299,7 +3309,7 @@ const buildMutation = (name, includedMutationTypes, includedCustomMutations, sha
             description: 'add',
             args: argsObject,
             extensions: { simfinityMutation: { typeName: type.gqltype.name, operation: operations.SAVE } },
-            async resolve(parent, args, context) {
+            async resolve(parent, args, context, info, finish) {
               const params = {
                 type,
                 args,
@@ -3309,7 +3319,7 @@ const buildMutation = (name, includedMutationTypes, includedCustomMutations, sha
 
               await executeMiddleware(params);
               return executeOperation(type.model, type.gqltype, type.controller,
-                args.input, operations.SAVE, null, null, context, type.inputType);
+                args.input, operations.SAVE, null, null, context, type.inputType, undefined, finish);
             },
           };
         } else {
@@ -3328,7 +3338,7 @@ const buildMutation = (name, includedMutationTypes, includedCustomMutations, sha
           description: 'delete',
           args: deleteArgs,
           extensions: { simfinityMutation: { typeName: type.gqltype.name, operation: operations.DELETE } },
-          async resolve(parent, args, context) {
+          async resolve(parent, args, context, info, finish) {
             const params = {
               type,
               args,
@@ -3340,7 +3350,7 @@ const buildMutation = (name, includedMutationTypes, includedCustomMutations, sha
             // A protected delete takes the version as middleware left it.
             const target = isProtected(type.gqltype) ? { id: args.id, version: args.version } : args.id;
             return executeOperation(type.model, type.gqltype, type.controller,
-              target, operations.DELETE, null, null, context, null);
+              target, operations.DELETE, null, null, context, null, undefined, finish);
           },
         };
       }
@@ -3361,7 +3371,7 @@ const buildMutation = (name, includedMutationTypes, includedCustomMutations, sha
           description: 'update',
           args: argsObject,
           extensions: { simfinityMutation: { typeName: type.gqltype.name, operation: operations.UPDATE } },
-          async resolve(parent, args, context) {
+          async resolve(parent, args, context, info, finish) {
             const params = {
               type,
               args,
@@ -3371,7 +3381,7 @@ const buildMutation = (name, includedMutationTypes, includedCustomMutations, sha
 
             await executeMiddleware(params);
             return executeOperation(type.model, type.gqltype, type.controller,
-              args.input, operations.UPDATE, null, null, context, type.inputType);
+              args.input, operations.UPDATE, null, null, context, type.inputType, undefined, finish);
           },
         };
         if (type.stateMachine) {
@@ -3390,7 +3400,7 @@ const buildMutation = (name, includedMutationTypes, includedCustomMutations, sha
                     to: actionField.to && actionField.to.name,
                   },
                 },
-                async resolve(parent, args, context) {
+                async resolve(parent, args, context, info, finish) {
                   const params = {
                     type,
                     args,
@@ -3403,7 +3413,7 @@ const buildMutation = (name, includedMutationTypes, includedCustomMutations, sha
                   await executeMiddleware(params);
                   return executeOperation(type.model, type.gqltype, type.controller,
                     args.input, operations.STATE_CHANGED, actionField,
-                    null, context, type.inputType, actionName);
+                    null, context, type.inputType, actionName, finish);
                 },
               };
             }
@@ -4141,7 +4151,7 @@ const invalidSchemaOptions = (detail) => new SimfinityError(
   `createSchema options ${detail}`, 'INVALID_SCHEMA_OPTIONS', 500,
 );
 
-const SCHEMA_OPTION_KEYS = new Set(['includedCustomQueries', 'transaction', 'entityChanges']);
+const SCHEMA_OPTION_KEYS = new Set(['includedCustomQueries', 'transaction', 'entityChanges', 'asyncMutations', 'updateMany']);
 
 // The root names an included endpoint type's generated mutations can have, whether or not its inputs
 // leave some of them out.
@@ -4200,7 +4210,8 @@ const readSchemaOptions = (options, includedMutationTypes, includedCustomMutatio
     throw invalidSchemaOptions('includedCustomQueries must be an array of strings, null or undefined');
   }
   const transaction = readTransactionConfig(options.transaction, includedMutationTypes, includedCustomMutations);
-  return { includedCustomQueries, transaction, entityChanges };
+  return { includedCustomQueries, transaction, entityChanges, asyncMutations: readAsyncOptions(options.asyncMutations),
+    updateMany: readSetOptions(options.updateMany) };
 };
 
 // The types whose collections a transaction's references count (planReferences, item 4): every type
@@ -4397,7 +4408,7 @@ const resolveTransactionResultId = (item, args, context, info) => {
 // the joint nested budget. When the error of an operation of the final attempt ends the transaction, the
 // resolver reports it with that operation's position (decorateOperationError); every other error is
 // reported as it is.
-const executeTransaction = async (transactionState, operationList, parent, context, info) => {
+const executeTransaction = async (transactionState, operationList, parent, context, info, finish) => {
   const limits = Object.freeze({
     maxNestedOperations: getMaxNestedOperations(), maxTransactionOperations: getMaxTransactionOperations(),
   });
@@ -4488,6 +4499,9 @@ const executeTransaction = async (transactionState, operationList, parent, conte
         }
         results.push(item);
       }
+      if (finish) await finish(session, results.map((item, index) => ({
+        operation: steps[index].key, record: item[steps[index].key],
+      })));
       return results;
     } finally {
       detachExecutionState(session, state);
@@ -4497,8 +4511,9 @@ const executeTransaction = async (transactionState, operationList, parent, conte
     return await adapter.withTransaction(null, runAttempt, steps[0].entry.type.model);
   } catch (error) {
     const { failure } = attempts.at(-1) ?? {};
-    throw failure && reachesOperationError(error, failure.error)
-      ? decorateOperationError(error, failure.operationIndex, failure.operation) : error;
+    if (!failure || !reachesOperationError(error, failure.error)) throw error;
+    if (finish) throw new AsyncOperationFailure(error, failure.operationIndex);
+    throw decorateOperationError(error, failure.operationIndex, failure.operation);
   }
 };
 
@@ -4587,10 +4602,10 @@ const buildTransaction = ({ name, types }, query, mutation, shadowedRoots) => {
     recordVersionRef: RecordVersionRef,
     resolveId: resolveTransactionResultId,
     // An empty list runs nothing: no transaction and no affinity check.
-    async resolve(parent, args, context, info) {
+    async resolve(parent, args, context, info, finish) {
       const { operations: list } = args;
       if (list.length === 0) return [];
-      return executeTransaction(state, list, parent, context, info);
+      return executeTransaction(state, list, parent, context, info, finish);
     },
   });
   const valueTypes = getNamedType(field.args.operations.type).getFields();
@@ -4630,7 +4645,7 @@ const buildSubscription = (query, mutation, fields) => {
 const createSchema = (includedQueryTypes, includedMutationTypes, includedCustomMutations, options) => {
   Object.values(typesDict.types).forEach(({ controller }) => afterCommit.validate(controller));
   // Reject before models, resolvers or roots are built, so a rejected schema changes nothing.
-  const { includedCustomQueries, transaction, entityChanges } = readSchemaOptions(options, includedMutationTypes,
+  const { includedCustomQueries, transaction, entityChanges, asyncMutations, updateMany } = readSchemaOptions(options, includedMutationTypes,
     includedCustomMutations);
   assertQueryNamesAvailable(includedQueryTypes, includedCustomQueries);
   assertViewsAvailable(includedQueryTypes, includedCustomQueries);
@@ -4660,7 +4675,7 @@ const createSchema = (includedQueryTypes, includedMutationTypes, includedCustomM
   const { protectedTypes, reserveVersionNames } = assertConcurrencyDeclarations(applicationTypes);
   assertEmbeddedValueRelations();
   if (!prepared && adapter.prepare) {
-    adapter.prepare(getRegistrations(), { createCollection: !preventCollectionCreation });
+    adapter.prepare(getRegistrations(), { createCollection: !preventCollectionCreation, ...(asyncMutations && { mutationJobs: true }) });
   }
   // prepare() describes protected types from their declaration. Models, inputs, resolvers and query
   // arguments are built from here on, so they all see the field.
@@ -4724,8 +4739,18 @@ const createSchema = (includedQueryTypes, includedMutationTypes, includedCustomM
   const built = transaction && buildTransaction(transaction, query, mutation, shadowedRoots);
   if (built) mutation = withTransactionField(mutation, transaction.name, built.field);
 
+  if (updateMany) mutation = addSetUpdates({
+    mutation, query, adapter, options: updateMany, types: typesDict.types, updates: typesDictForUpdate.types,
+    group: QLFilterGroup, isProtected, hasApplicationResolver, prepareRead, executeMiddleware,
+    materializeModel, assertQueryConditions, afterCommit,
+  });
+  if (asyncMutations) {
+    const models = Object.values(typesDict.types).map(type => type.model).filter(Boolean);
+    ({ query, mutation } = addAsyncMutations({ query, mutation, adapter, models, options: asyncMutations, hasApplicationResolver, classifyThrown }));
+  }
   const subscription = entityChanges && buildSubscription(query, mutation, changeFields);
   const schema = constructSchema(query, mutation, reserveVersionNames, subscription);
+  if (asyncMutations || updateMany) registerNativeSchema(schema);
   if (subscription) registerChangeFields(schema);
   if (built) recordTransactionState(built.field, built.state);
   captureSchemaRegistrations(schema, Object.values(typesDict.types).map((entry) => ({

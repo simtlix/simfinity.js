@@ -1,4 +1,4 @@
-import { QLQuantifier, resolveModelPath, SimfinityError } from '@simtlix/simfinity-core';
+import { MAX_RECORD_VERSION, QLQuantifier, resolveModelPath, SimfinityError } from '@simtlix/simfinity-core';
 import {
   assertContainsAllPath, crossingKeys, describeEmptiness, describeModelEmptiness, emptinessScopePaths, enterQueryFrame, isEmptinessOperator,
   resolveContainerContext, resolveQueryContext, textQueryOperator,
@@ -6,6 +6,7 @@ import {
 } from '@simtlix/simfinity-core/internal/query-operators';
 import { identifier as q, literal, qualified } from '../schema/sql.js';
 import { encodeScalar, storageTypes, invalidValue } from '../codecs.js';
+import { compileRecord } from '../record-statements.js';
 import { caseFoldExpression as fold } from './case-fold.js';
 
 const unsupported = (message) => { throw new SimfinityError(message, 'UNSUPPORTED_QUERY', 400); };
@@ -46,7 +47,34 @@ const CHILDREN_SETUP = 'SET LOCAL jit = off';
  * Compiles validated paths; all caller values are parameters, identifiers come from metadata.
  * `configuration.explicitNullsOrder: true` keeps the NULLS clause on every sort term, as 3.5.9 did.
  */
-export const compileQuery = (models, database, plan, extra = null, configuration = null) => compileSelect(models, database, plan, extra, configuration, false);
+export const compileQuery = (models, database, plan, extra = null, configuration = null) => compileStatement(models, database, plan, extra, configuration, false);
+
+export const compileUpdateMany = (models, database, plan, operation, configuration) => compileStatement(models, database, plan, null, configuration, false, operation);
+Object.defineProperties(compileUpdateMany, { compileQuery: { value: compileQuery }, compileRecord: { value: compileRecord } });
+
+// Both scans use the same statement snapshot and the same bound predicate. PostgreSQL 15
+// cannot return old values from UPDATE. IS DISTINCT FROM counts changes without returning IDs.
+// For versioned rows an equal patch still advances the revision. Check the entire matched
+// set before any writes, including when a caller catches the error in its own transaction.
+const setStatement = (target, table, condition, bind, { data, versioned }) => {
+  const changed = [];
+  const assignments = Object.entries(data).map(([name, value]) => {
+    const parameter = bind(value, table.columns.find(column => column.name === name).type);
+    changed.push(`t0.${q(name)} IS DISTINCT FROM ${parameter}`);
+    return `${q(name)} = ${parameter}`;
+  });
+  let checks = '';
+  let guard = `(${changed.join(' OR ')})`;
+  if (versioned) {
+    checks = `, bool_or(t0.version NOT BETWEEN 1 AND ${MAX_RECORD_VERSION}) AS invalid,
+      bool_or(t0.version = ${MAX_RECORD_VERSION}) AS exhausted`;
+    guard = '(SELECT NOT (invalid OR exhausted) FROM matched)';
+    assignments.push('version = t0.version + 1');
+  }
+  return `WITH matched AS (SELECT count(*) AS "matchedCount"${checks} FROM ${target} t0 WHERE ${condition}),
+    changed AS (UPDATE ${target} t0 SET ${assignments.join(', ')} WHERE ${condition} AND ${guard} RETURNING 1)
+    SELECT matched.*, (SELECT count(*) FROM changed) AS "modifiedCount" FROM matched`;
+};
 
 // A result column for the batched statement that no column of the child table has. Planning rejects storage names
 // that start with `__`, and generated root columns end in `_state` or `_present`, so the loop only guards a
@@ -75,7 +103,7 @@ const freeColumn = (table, name, taken = []) => {
 export const compileChildrenQuery = (models, database, plan, extra, configuration = null) => {
   if (plan?.mode !== 'find' || !plan.pagination) unsupported('Only paginated find queries read children in batches');
   if (!Array.isArray(extra?.ids) || !extra.ids.length) unsupported('Batched children reads require parent IDs');
-  const { text, values } = compileSelect(models, database, plan, { column: extra.column, id: null }, configuration, true);
+  const { text, values } = compileStatement(models, database, plan, { column: extra.column, id: null }, configuration, true);
   const [before, after, ...rest] = text.split(PARENT);
   if (after === undefined || rest.length) unsupported('Invalid batched children statement');
   const root = database.tables.find((item) => item.name === plan.entity);
@@ -110,7 +138,7 @@ const scopeIdentity = (value, identities) => {
   return `#${identities.get(value)}`;
 };
 
-const compileSelect = (models, database, plan, extra, configuration, batched) => {
+const compileStatement = (models, database, plan, extra, configuration, batched, update) => {
   const explicitNullsOrder = configuration?.explicitNullsOrder === true;
   const values = [];
   let serial = 0;
@@ -807,6 +835,10 @@ const compileSelect = (models, database, plan, extra, configuration, batched) =>
   // Count ignores valid ordering, but still rejects a collection sort without adding joins to its statement.
   if (plan.mode === 'count') for (const term of plan.sort) sortPath(term.path);
   let condition = where(plan.where);
+  if (update) {
+    if (!plan.where || rootFrame.joins.size) unsupported('Set updates require a predicate on the root table');
+    return { text: setStatement(qualified(database.schema, root.name), root, condition, bind, update), values };
+  }
   if (extra) {
     const column = root.columns.find((item) => item.name === extra.column);
     if (!column || column.type !== 'uuid') unsupported('Invalid inverse connection field');

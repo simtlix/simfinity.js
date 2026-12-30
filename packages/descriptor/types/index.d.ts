@@ -34,12 +34,14 @@ export interface ClientDescriptorField {
 }
 export interface ClientDescriptorOperation {
   readonly type: string | null;
-  readonly operation: 'get' | 'list' | 'aggregate' | 'add' | 'update' | 'delete' | 'transition' | 'transaction' | 'customQuery' | 'customMutation';
+  readonly operation: 'get' | 'list' | 'aggregate' | 'add' | 'update' | 'delete' | 'transition' | 'transaction' | 'asyncMutation' | 'mutationJob' | 'updateMany' | 'customQuery' | 'customMutation';
   readonly args: readonly ClientDescriptorInputValue[];
   readonly returns: string;
   readonly description: string | null;
   readonly deprecationReason?: string | null;
   readonly view?: string;
+  /** The original mutation root of an asyncMutation. */
+  readonly source?: string;
   readonly action?: string;
   readonly from?: string | null;
   readonly to?: string | null;

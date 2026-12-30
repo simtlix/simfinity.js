@@ -1024,3 +1024,65 @@ describe('output', () => {
     }
   });
 });
+
+describe('GraphQL-only job and set operations', () => {
+  const fixture = (enabled = true) => {
+    const api = createRuntime({
+      createModel: type => ({ name: type.name }),
+      assertTransactionModels() {},
+      mutationJobs: () => ({}),
+      updateMany() {},
+    });
+    const Contact = new GraphQLObjectType({
+      name: 'Contact', fields: { id: { type: GraphQLID }, note: { type: GraphQLString } },
+    });
+    api.connect(null, Contact, 'contact', 'contacts');
+    api.registerMutation('reportAsync', 'A custom mutation', null, GraphQLString, () => 'custom');
+    api.registerMutation('updateManyLabels', 'Custom labels', null, GraphQLString, () => 'custom');
+    if (!enabled) api.registerCustomQuery('mutationJob', 'Custom status', null, GraphQLString, () => 'custom');
+    return api.createSchema(null, null, null, {
+      transaction: { types: [Contact] },
+      ...(enabled && {
+        asyncMutations: { namespace: 'test', ownerKey: () => 'single', context: () => ({}) },
+        updateMany: { Contact: { fields: ['note'], scope: () => ({}) } },
+      }),
+    });
+  };
+
+  const generated = ['mutationJob', 'addcontactAsync', 'updatecontactAsync', 'deletecontactAsync',
+    'transactionAsync', 'updateManycontact', 'updateManycontactAsync'];
+
+  test.each([
+    {}, { transactionTools: true }, { excludeTypes: ['Contact'] }, { exclude: ['deletecontact'] },
+    { toolNamePrefix: 'api_', transactionTools: true, exclude: ['api_updatecontact'] },
+    { include: generated, transactionTools: true },
+  ])('omits generated jobs and sets from the catalog and executor for %j', options => {
+    const schema = fixture();
+    const { tools, getOperation } = generateMCPTools(schema, options);
+    for (const name of generated) {
+      const toolName = (options.toolNamePrefix ?? '') + name;
+      expect(names(tools)).not.toContain(toolName);
+      expect(thrown(() => getOperation(toolName)).code).toBe('MCP_TOOL_NOT_FOUND');
+    }
+    const expected = toolNames(fixture(false), options).filter(name => name !== (options.toolNamePrefix ?? '') + 'mutationJob');
+    expect(names(tools)).toEqual(expected);
+  });
+
+  test('retains application operations that only share a name, prefix or suffix', () => {
+    const schema = fixture(false);
+    for (const candidate of [schema, fromSDL(schema, { descriptions: false })]) {
+      expect(toolNames(candidate)).toEqual(expect.arrayContaining(['mutationJob', 'reportAsync', 'updateManyLabels']));
+    }
+  });
+
+  test('remains closed on rebuild without extensions, descriptions or a synchronous sibling', () => {
+    const schema = fixture();
+    const options = { transactionTools: true };
+    const rebuilt = fromSDL(schema, { descriptions: false });
+    const { results: [remote] } = fromIntrospection(schema, false, [options], { descriptions: false, drop: 'deletecontact' });
+    for (const visible of [toolNames(rebuilt, options), remote.names]) {
+      expect(visible.filter(name => generated.includes(name))).toEqual([]);
+      expect(visible).toEqual(expect.arrayContaining(['reportAsync', 'updateManyLabels']));
+    }
+  });
+});

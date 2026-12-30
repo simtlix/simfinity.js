@@ -506,6 +506,12 @@ export default class SimfinityClient {
 
   _classifyMutation(mutationInfo, knownTypeNames) {
     const name = mutationInfo.name;
+    // Introspection lacks the descriptor's operation kinds. Keep native set
+    // and job roots callable as custom mutations before matching entity suffixes.
+    const result = mutationInfo.returnType.name;
+    if (result === 'MutationJobHandle' && name.endsWith('Async') && mutationInfo.args.some(a => a.name === 'idempotencyKey')) return;
+    if (result === 'UpdateManyResult' && name.startsWith('updateMany')
+      && mutationInfo.args.some(a => a.name === 'where') && mutationInfo.args.some(a => a.name === 'patch')) return;
     for (const kind of ['add', 'update', 'delete']) {
       if (mutationInfo.description === kind && name.startsWith(kind) && knownTypeNames.includes(mutationInfo.returnType.name)) {
         Object.assign(mutationInfo, { category: kind, typeName: mutationInfo.returnType.name }); return;

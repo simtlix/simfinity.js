@@ -2387,7 +2387,7 @@ transport.publish('route', { kind: 'CREATED', id: '1', payload: {} });
 transport.publish('route', { kind: 'DELETED', id: '1' });
 transport.publish('route', { kind: 'CREATED', id: '1' });`;
 
-const customQueryTypes = (name, runtimeType, singleton = false) => `import type { CreateSchemaOptions } from '${name}';
+const customQueryTypes = (name, runtimeType, singleton = false) => `import type { AsyncMutationOptions, CreateSchemaOptions, UpdateManyOptions } from '${name}';
 import type { CreateSchemaOptions as CoreOptions } from '@simtlix/simfinity-core';
 // @ts-expect-error RegisterQueryOptions is not exported: custom queries have no options.
 import type { RegisterQueryOptions } from '${name}';
@@ -2402,7 +2402,21 @@ void api.registerQuery;
 const input = new GraphQLInputObjectType({ name: 'CustomQueryInput', fields: { text: { type: GraphQLString } } });
 type Equals<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
 const sameOptions: Equals<CreateSchemaOptions, CoreOptions> = true;
-const exactOptions: Equals<CreateSchemaOptions, { entityChanges?: boolean | 'typed'; includedCustomQueries?: string[] | null; transaction?: { name?: string; types: GraphQLObjectType[] } | null }> = true;
+const exactOptions: Equals<CreateSchemaOptions, { asyncMutations?: AsyncMutationOptions; updateMany?: Record<string, UpdateManyOptions>; entityChanges?: boolean | 'typed'; includedCustomQueries?: string[] | null; transaction?: { name?: string; types: GraphQLObjectType[] } | null }> = true;
+api.createSchema(null, null, null, { asyncMutations: {
+  namespace: 'catalog', ownerKey: async ctx => ctx.subject as string,
+  context: key => ({ subject: key.toString() }),
+  maxActive: 8, onActiveChange: count => void count.toFixed(), onError: ({ errorCode }) => void errorCode.toLowerCase(),
+} });
+const keyType: Equals<Parameters<AsyncMutationOptions['context']>, [string]> = true;
+const receiptType: Equals<import('@simtlix/simfinity-core').MutationJobKey, { namespace: string; jobId: string; ownerKey: string }> = true;
+// @ts-expect-error A structured application identity is not an opaque string.
+api.createSchema(null, null, null, { asyncMutations: { namespace: 'catalog', ownerKey: () => ({ id: 'a' }), context: () => ({}) } });
+api.createSchema(null, null, null, { updateMany: {
+  Item: { fields: ['description'], scope: ({ context }) => ({ conditions: [{ field: 'workspace', value: context.workspace }] }) },
+} });
+// @ts-expect-error A list scope alone does not grant a set write.
+api.createSchema(null, null, null, { updateMany: { Item: { fields: ['description'] } } });
 const exactCallback: Equals<Parameters<typeof register>[4], (input: any, context: any) => any> = true;
 register('withInput', '', input, GraphQLString, (args, context) => \`\${args.text}\${context.text}\`);
 register('withoutInput', '', null, GraphQLString, async () => 'value');
@@ -2597,6 +2611,8 @@ declare const relation: Descriptor.ClientDescriptorRelation;
 declare const machine: Descriptor.ClientDescriptorStateMachine;
 declare const operation: Descriptor.ClientDescriptorOperation;
 const transactionOperation: Descriptor.ClientDescriptorOperation['operation'] = 'transaction';
+const nativeOperations: Descriptor.ClientDescriptorOperation['operation'][] = ['mutationJob', 'asyncMutation', 'updateMany'];
+const sourceRoot: string | undefined = operation.source;
 declare const input: Descriptor.ClientDescriptorInputValue;
 declare const type: Descriptor.ClientDescriptorType;
 const isOneOf: boolean | undefined = type.isOneOf;
@@ -2611,7 +2627,7 @@ createClientDescriptorHandler(schema, { authorize: 'public', cacheControl: 'publ
 declare const request: Descriptor.DescriptorRequest;
 declare const response: Descriptor.DescriptorResponse;
 void handler(request, response);
-void [keys, version, name, usage, relation, machine, operation, transactionOperation, input, type, isOneOf, options];`;
+void [keys, version, name, usage, relation, machine, operation, transactionOperation, nativeOperations, sourceRoot, input, type, isOneOf, options];`;
 
 const cases = [
   {

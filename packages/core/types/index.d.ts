@@ -358,8 +358,8 @@ export function buildErrorFormatter(callback?: (error: SimfinityError) => Error 
 export interface AfterCommitErrorDetails {
   committed: true;
   typeName: string;
-  operation: 'save' | 'update' | 'delete' | 'state_changed';
-  callbackName: 'onSaveCommitted' | 'onUpdateCommitted' | 'onDeleteCommitted' | 'onTransitionCommitted';
+  operation: 'save' | 'update' | 'delete' | 'state_changed' | 'update_many';
+  callbackName: 'onSaveCommitted' | 'onUpdateCommitted' | 'onDeleteCommitted' | 'onTransitionCommitted' | 'onUpdateManyCommitted';
   context: any;
 }
 export interface AfterCommitOptions {
@@ -398,6 +398,8 @@ export interface EntityChangeOptions {
 export interface CommittedControllerCallbacks {
   /** After the owning transaction commits; a detached result and the successful attempt's input. */
   onSaveCommitted?(record: any, args: any, context: any): void | Promise<void>;
+  /** Once per committed set with changes. No individual records or IDs. */
+  onUpdateManyCommitted?(counts: UpdateManyResult, context: any): void | Promise<void>;
   onUpdateCommitted?(record: any, context: any): void | Promise<void>;
   /** Called only when a record was actually deleted. */
   onDeleteCommitted?(record: any, context: any): void | Promise<void>;
@@ -498,11 +500,71 @@ export interface MutationLimitsOptions {
   maxTransactionOperations?: number;
 }
 
+export interface AsyncMutationOptions {
+  namespace: string;
+  /** Stable, unique within the namespace and stored verbatim. Derive from trusted context, never credentials. */
+  ownerKey(context: any): string | Promise<string>;
+  /** Rebuild current authority for this key without retaining the submitting request. */
+  context(ownerKey: string): any;
+  dispose?(context: any): void | Promise<void>;
+  /** Maximum outstanding submissions on this schema, through disposal. */
+  maxActive?: number;
+  onActiveChange?(count: number): void;
+  /** A sanitized summary only. No input, cause, error message or owner key. */
+  onError?(summary: Readonly<{
+    jobId: string;
+    operation: string;
+    phase: 'execute' | 'dispose' | 'persistence' | 'activity';
+    errorCode: string;
+    operationIndex?: number;
+  }>): void | Promise<void>;
+}
+
+export interface MutationJobKey {
+  ownerKey: string;
+  namespace: string;
+  jobId: string;
+}
+
+/** Internal receipt stored by an adapter. The public query projects only safe fields. */
+export interface MutationJob extends MutationJobKey {
+  runId: string;
+  createdAt: string;
+  finishedAt?: string;
+  requestHash?: string;
+  results?: Array<{ operationIndex: number; operation: string; typeName: string; id: string | null }>;
+  operation: string;
+  status: 'PENDING' | 'RUNNING' | 'SUCCEEDED' | 'FAILED';
+  total: number;
+  committed: number;
+  errorCode?: string;
+  operationIndex?: number;
+  matchedCount?: number;
+  modifiedCount?: number;
+}
+
+export interface UpdateManyResult {
+  matchedCount: number;
+  modifiedCount: number;
+}
+
+export interface UpdateManyOptions {
+  fields: readonly string[];
+  /** A trusted write predicate in addition to the ordinary list scope. */
+  scope(input: { context: any; session: any; patch: Readonly<Record<string, unknown>> }): FilterGroup | Promise<FilterGroup>;
+  /** An optional read-only DateTime field stamped once per attempt. */
+  updatedAt?: string;
+}
+
 /**
  * The fourth `createSchema()` argument. Any other key, or a value that is not a plain object,
  * throws `INVALID_SCHEMA_OPTIONS` (500) before models are prepared.
  */
 export interface CreateSchemaOptions {
+  /** Explicit same-process Async siblings and scoped mutationJob query. */
+  asyncMutations?: AsyncMutationOptions;
+  /** Opt in by registered GraphQL type name. */
+  updateMany?: Record<string, UpdateManyOptions>;
   /** True exposes the enum signal. 'typed' also exposes per-entity selections. Requires {@link Runtime.configureEntityChanges}. */
   entityChanges?: boolean | 'typed';
   /**
@@ -800,7 +862,20 @@ export interface DatabaseAdapter<Model = any, Session = any> {
    * version field of a type that declares optimistic concurrency is injected after `prepare()`, so a
    * type here may not have it yet; `describeModels(registrations)` describes it either way.
    */
-  prepare?(registrations: RuntimeRegistration<Model, Session>[], options: { createCollection: boolean }): void;
+  prepare?(registrations: RuntimeRegistration<Model, Session>[], options: { createCollection: boolean; mutationJobs?: true }): void;
+  /** Optional schema-time eligibility check for assignment and managed paths. */
+  assertUpdateManyModel?(model: Model, type: GraphQLObjectType, fields: readonly string[], options: { versioned: boolean }): void;
+  /** A single scoped set write inside the active transaction. Never drop a predicate. */
+  updateMany?(model: Model, type: GraphQLObjectType, args: Record<string, any>, patch: Record<string, any>,
+    session: Session, options: { versioned: boolean }): Promise<UpdateManyResult>;
+  /** The success CAS must commit in the supplied business session. */
+  mutationJobs?(models: Model[]): {
+    /** Atomically insert. Return false only if this job ID already exists. */
+    create(job: MutationJob): Promise<boolean>;
+    isDuplicateKey?(error: unknown): boolean;
+    get(key: MutationJobKey): Promise<MutationJob | null>;
+    replace(job: MutationJob, expectedStatus: MutationJob['status'], session?: Session): Promise<boolean>;
+  };
   /**
    * Creates the model of a registered type. Its fields include virtual fields; see `prepare()`. A type
    * that declares optimistic concurrency already has its injected version field here, which

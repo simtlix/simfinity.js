@@ -222,6 +222,23 @@ An explicit selection omits that tool's generated `outputSchema`, because the ge
 
 See the [MCP reference](/reference/mcp) for all options, remote execution, middleware, and error behavior.
 
+## GraphQL-only operations
+
+In source after 3.24.0, enabling [asynchronous mutations](./server-side-operations#asynchronous-native-mutations)
+or [scoped set updates](./server-side-operations#update-a-matching-set) leaves the MCP catalog unchanged.
+The generator omits the generated `Async` siblings, `mutationJob` and `updateMany` fields, even with
+an explicit `include`, a tool prefix or `transactionTools: true`. The latter can still publish the
+synchronous transaction under its [usual rules](#transaction-tool). A job handle or set result alone
+does not identify the entities or operations that a tool filter must protect.
+
+On a schema rebuilt from SDL or introspection, the generator recognizes these fields by their
+generated names and signatures even when descriptions are unavailable. Custom fields that only
+share a prefix or suffix remain eligible. An application field with an indistinguishable signature
+may also be omitted on a rebuild. If you rename generated fields or types when rebuilding a schema,
+use a reviewed allowlist. Upgrade remote MCP processes **before** enabling these schema options,
+or limit them to an explicit list of existing tools. Older versions can expose the new operations
+as custom tools.
+
 ## Transaction tool
 
 ::: info Available since 3.16.0

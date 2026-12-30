@@ -110,6 +110,9 @@ const createDescriptor = (schema, registrations) => {
   };
   const operation = (field) => ({ args: field.args.map(input), returns: String(field.type), ...descriptionOf(field), ...deprecated(field) });
   const queryEntries = Object.entries(schema.getQueryType()?.getFields() || {}).map(([name, field]) => {
+    if (field.extensions?.simfinityMutationJob === true) {
+      return [name, { ...operation(field), type: null, operation: 'mutationJob' }];
+    }
     const registration = registrations.find((entry) => entry.endpoint
       && entry.simpleEntityEndpointName === name && field.type === entry.gqltype);
     const marker = field.extensions?.simfinityQuery;
@@ -117,9 +120,17 @@ const createDescriptor = (schema, registrations) => {
     return [name, { ...operation(field), type: registration?.gqltype.name || (kind !== 'customQuery' ? marker.typeName : null), operation: kind,
       ...(marker?.view ? { view: marker.view.name } : {}) }];
   });
-  const mutationKinds = { save: 'add', update: 'update', delete: 'delete', state_changed: 'transition', custom_mutation: 'customMutation' };
+  const mutationKinds = {
+    save: 'add', update: 'update', delete: 'delete', state_changed: 'transition', update_many: 'updateMany', custom_mutation: 'customMutation',
+  };
   const transaction = schemaTransaction(schema);
-  const mutationEntries = Object.entries(schema.getMutationType()?.getFields() || {}).map(([name, field]) => {
+  const mutations = schema.getMutationType()?.getFields() || {};
+  const mutationEntries = Object.entries(mutations).map(([name, field]) => {
+    const source = field.extensions?.simfinityAsync?.source;
+    if (source) {
+      const type = mutations[source].extensions.simfinityMutation?.typeName ?? null;
+      return [name, { ...operation(field), type, operation: 'asyncMutation', source }];
+    }
     const marker = field.extensions?.simfinityMutation;
     const kind = field === transaction ? 'transaction' : mutationKinds[marker?.operation] || 'customMutation';
     const result = { ...operation(field), type: marker?.typeName || null, operation: kind };
