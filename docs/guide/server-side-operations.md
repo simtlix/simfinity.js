@@ -29,48 +29,76 @@ Examples use the selected runtime from [database setup](./databases#runtime-setu
 Available in source after 3.24.0 ([#255](https://github.com/simtlix/simfinity.js/issues/255)). Use the fourth argument when building the schema at server startup. Both database facades use the same option.
 
 ```js
+let active = 0;
 const schema = api.createSchema(null, null, null, {
   transaction: { types: [Serie] },
   asyncMutations: {
     namespace: 'catalog-v1',
     owner: context => ({
+      tenantId: context.tenant.id,
       actorId: context.user.id,
       workspaceId: context.workspace.id,
     }),
-    context: ({ actorId, workspaceId }) => loadAuthorizedContext(actorId, workspaceId),
+    context: ({ tenantId, actorId, workspaceId }) =>
+      loadAuthorizedContext(tenantId, actorId, workspaceId),
     dispose: context => context.close(),
+    maxActive: 8,
+    onActiveChange: count => { active = count; },
+    onError: summary => logger.warn(summary),
   },
 });
 ```
 
-Here `loadAuthorizedContext` is the host's identity lookup. It must check live membership, grants and account status, return a fresh context for that exact actor and workspace, and throw on denial. The optional `dispose` releases that context after execution. Derive owner IDs from authenticated server state. Use stable nonempty strings up to 128 characters for each ID and namespace. Never put a token in these fields or in a mutation input. Import the runtime at server startup outside request-local storage.
+Here `loadAuthorizedContext` is the host's identity lookup. It must check live membership, grants and account status, return a fresh context for the same owner, and throw on denial. Derive each ID from authenticated server state. Include `tenantId` in partitioned deployments. It is optional for deployments without tenants. Use stable, nonempty strings up to 128 characters for each ID and namespace. Give incompatible applications or schemas separate namespaces. Never use credentials as IDs, keys or mutation arguments. Import the runtime at server startup outside request-local storage.
 
-Install the native [authorization plugin](./authorization) on each original schema. Grant the async root, the original mutation root, `RootQueryType.mutationJob`, `MutationJobHandle.jobId` and the allowed `MutationJob` fields. The submission checks the async root. Execution checks that root again and the original root with the fresh identity. Transactions also check each entry as usual. Rules see the operation's own coerced arguments and a single synthetic operation selecting only `__typename` during execution. Rules that require a client result selection must explicitly support this case. Keep business authorization in the actual native grants and lifecycle. Do not rely on HTTP-only checks or additional wrappers around synchronous resolvers.
+Install the native [authorization plugin](./authorization) on each original schema. Grant the async root, the original mutation root, `RootQueryType.mutationJob`, `MutationJobHandle.jobId` and the allowed `MutationJob` and `MutationJobResult` fields. The submission checks the async root. Execution checks it again and checks the original root with the fresh identity. Transactions also check each entry as usual. Rules see the operation's own coerced arguments and a single synthetic operation selecting only `__typename` during execution. Rules that require a client result selection must explicitly support this case. Keep business authorization in the native grants and lifecycle. HTTP-only checks and additional wrappers around synchronous resolvers cannot enforce the execution policy.
+
+### Submit and recover a handle
 
 ```graphql
-mutation Start {
-  addserieAsync(input: { name: "Pilot" }) { jobId }
+mutation Start($key: ID!) {
+  addserieAsync(input: { name: "Pilot" }, idempotencyKey: $key) { jobId }
 }
 query Progress($id: ID!) {
   mutationJob(jobId: $id) {
     jobId operation status total committed errorCode operationIndex
+    createdAt finishedAt
+    results { operationIndex operation id }
   }
 }
 ```
 
-Append `Async` to a generated add, update, delete, state action or transaction root, including a custom transaction name. Input arguments keep their original types. For example, `transactionAsync(operations: [{addserie: {name: "Pilot"}}]) { jobId }` submits one atomic transaction. Empty async transactions are rejected. Registered custom operations are excluded. Reserve the generated field names, `MutationJobHandle`, `MutationJobStatus` and `MutationJob`. Omitting the option leaves the schema unchanged.
+Append `Async` to a generated add, update, delete, state action, set update or transaction root, including a custom transaction name. For example, `transactionAsync(operations: [{addserie: {name: "Pilot"}}]) { jobId }` submits one atomic transaction. Empty async transactions are rejected. Registered custom operations are excluded. Reserve the generated field names, `MutationJobHandle`, `MutationJobStatus`, `MutationJob` and `MutationJobResult`. Omitting the option leaves the schema unchanged. The [descriptor](../reference/client-descriptor) identifies each sibling's source. [MCP](./mcp) omits these operations.
 
-The status query checks the current owner. A missing job or different owner returns null. The bounded result describes the operation, total top-level steps and how many committed. A failed transaction reports one safe error code and, when available, the zero-based operation index. Other errors become `MUTATION_FAILED`. Read entities through their authorized queries. No input, document, token or raw error is persisted.
+The original arguments keep their types. The extra `idempotencyKey: ID` is optional. Generate a UUIDv4 with `crypto.randomUUID()` once per logical action and keep it until you receive the handle. If the HTTP response gets lost, resubmit the **same** operation and variables with that key. Omitting it creates an independent job every time. Explicit null and malformed keys fail with `INVALID_INPUT`.
+
+- A unique insert claims the key within the namespace, tenant, workspace and actor. Concurrent requests and retries return the same job ID while the receipt exists. The accepting server alone schedules the work.
+- Reusing a key for another source operation or different coerced input returns `IDEMPOTENCY_CONFLICT`. Input object order and response selections do not matter. List order and omitted versus null values do. Use stable plain-data scalar values. The store retains a derived identifier and request fingerprint. It never stores the key, inputs, credentials, documents or raw exceptions.
+- A retry still requires current submission permission. Polling requires a current authenticated owner and field grants. An unknown ID or another owner's ID returns null. A new key after a timeout can duplicate the business operation. Reconcile before starting a new action.
+
+### Read the outcome
 
 | Status | What the caller knows |
 | --- | --- |
-| PENDING / RUNNING | The server accepted the request or started execution. The transaction has no visible partial commits. |
-| SUCCEEDED | The receipt and writes committed in the same transaction. Post-commit effects may still be running. |
-| FAILED | The operation failed without committing. The failure update can only replace RUNNING and cannot overwrite committed success. |
-| INTERRUPTED | The submitting process is gone before execution. Nothing started. |
-| UNKNOWN | An active operation lost its executor without a confirmed outcome. The committed count is null. Reconcile before deciding whether to submit again. |
+| PENDING | Accepted. No executor has claimed it yet. If the submitting process died here, the receipt can remain pending indefinitely. Reading it never cancels a live submission. |
+| RUNNING | The local executor claimed it. No partial transaction commits are visible. |
+| UNKNOWN | The stored state is RUNNING and this schema has no matching local execution. Another process may still be working. The committed count is null. Poll again and reconcile against current data. |
+| SUCCEEDED | The receipt and writes committed together. Post-commit effects may still be running. |
+| FAILED | The transaction did not commit. A conditional failure update cannot overwrite committed success. |
 
-Use a single serving process per namespace. Route submissions and polling there. A different process cannot distinguish lost work from a live execution elsewhere. Only the submitting process schedules the in-memory input. Restarting never resumes or replays it. A request timeout can lose the handle even after acceptance. Use host admission limits for outstanding work and a retention policy for completed receipts. There is no durable queue or exactly-once delivery guarantee.
+`total` counts requested top-level operations. On success `committed` counts non-null record results. A missing delete contributes zero. A successful deletion contributes one with a null ID. Each returned entry has the zero-based `operationIndex` and source `operation`. Nested writes add no entries. The transaction's existing operation limit bounds the result. Set updates report counts separately and have an empty `results` list.
+
+An ID in storage grants no read access. Selecting `results.id` can add one point lookup per eligible result. It requires the current generated list on this schema, its `scope.find`, and permission to use and select the ID, including checks without a parent. The check uses the list path, independently of `scope.get_by_id`. It returns null for missing or inaccessible records, incompatible or custom ID resolvers, unrepresentable IDs, IDs longer than 256 characters, and failed lookups. Use current primary reads when visibility depends on recent writes or revocations. Replicas can lag. Grant access to operation names and counts separately. Query business fields through the ordinary scoped queries.
+
+A failure reports a [safe error code](../reference/errors) and, when known, the failing transaction index. Use a static uppercase domain code such as `INVALID_VAT` with a 4xx status on an application Error's `extensions`. GraphQL errors use Simfinity's normal classification. Codes begin with a letter and contain at most 64 uppercase letters, digits and underscores. Never encode user data in a code. Native duplicate-key failures report `DUPLICATE_KEY`. Other private errors become `MUTATION_FAILED`. The optional `onError` receives only the job ID, source operation, phase, error code and optional index. Phases cover execution, persistence, disposal and activity reporting. Without a reporter, or if it fails, the same safe summary goes to the error console.
+
+### Operate the server
+
+Only the submitting process has the input. Restarting never resumes or replays it. Another server with the same schema and receipt store can recover the handle and poll. Neither a stale timestamp nor local absence proves a terminal failure. There is no distributed executor or exactly-once delivery guarantee.
+
+Use the optional positive integer `maxActive` to bound outstanding submissions per schema through context disposal. By default there is no limit. At capacity a new submission returns `MUTATION_CAPACITY_EXCEEDED`. Back off and use the same key. The optional `onActiveChange` receives the current count. For graceful shutdown, stop accepting requests, let in-flight requests finish, then wait for the count to reach zero before closing the database. The optional `dispose` releases each rebuilt context.
+
+`createdAt` and `finishedAt` are UTC ISO strings. The success timestamp is staged inside the transaction before commit. Keep terminal receipts for at least the supported retry window. Deleting a receipt ends deduplication for its key. Do not expire pending or running receipts automatically. Restrict storage access since receipts include owner and candidate record IDs.
 
 MongoDB requires a replica set and one registered connection. Reserve `__simfinity_mutation_jobs` and precreate the collection if the service cannot create it. PostgreSQL requires the option on the first schema build. Apply the generated job table with the usual initialization or migration before serving, and include `mutationJobs: true` when exporting its DDL from registrations. The same operation still uses the existing transaction retries, hooks and best-effort subscriptions.
 
@@ -121,9 +149,13 @@ mutation DescribeCompanies {
 | Counts | Zero matches succeeds. Equal values on an unversioned row produce zero modifications unless another value, such as the timestamp, changes. Each count must fit a nonnegative GraphQL Int. |
 | Optimistic concurrency | Every match advances its current version even for equal values. An exhausted or invalid version aborts the entire set. An older individual edit then conflicts after a successful set update. This operation has no per-row expected versions. It acts on the set matching at execution time. |
 
-One native transaction owns the update. On MongoDB it issues a single multi-update in the active replica-set session. Use binary collection collation and ordinary scalar paths. The command uses simple collation. Non-simple schema collation, discriminators, custom casts, reference assignments or selector changes, function-based references, relevant query or aggregate hooks, and assignment paths with setters, getters, immutability or custom validators are unsupported. Mongoose-managed timestamps can install such hooks. On PostgreSQL one parameterized statement counts matches and applies the same predicate in an `UPDATE`. PostgreSQL may scan the predicate twice. Neither path reads IDs into the application. The ordinary transaction mutation does not contain a set operation.
+One native transaction owns the update. On MongoDB it issues a single multi-update in the active replica-set session. Use binary collection collation and ordinary scalar paths. The command uses simple collation. Non-simple schema collation, discriminators, custom casts, reference assignments or selector changes, function-based references, relevant query or aggregate hooks, and assignment paths with setters, getters, immutability or custom validators are unsupported. Mongoose-managed timestamps can install such hooks. Simfinity checks the model and all allowed paths at schema creation and rechecks the actual assignment at execution. For example, a Mongoose enum validator or trim setter on an allowed path can fail startup with `UNSUPPORTED_UPDATE_MANY`. Use ordinary mutations when the model requires these features.
 
-**After commit.** An optional controller `onUpdateManyCommitted({ matchedCount, modifiedCount }, context)` runs once when the set changed something, with the existing best-effort [callback guarantees](./controllers#after-commit-callbacks). Use it for trusted cache invalidation. No individual subscription event or global count is published. Refresh the affected scoped queries after completion and reconcile independently on other clients.
+On PostgreSQL one parameterized statement counts matches and applies the same predicate in an `UPDATE`. PostgreSQL may scan the predicate twice. Neither path reads IDs into the application. The ordinary transaction mutation does not contain a set operation.
+
+**Contention.** Transaction retries can repeat the scope, middleware and validators. A retry evaluates the predicates again. An exhausted write conflict can yield `TRANSACTION_RETRY_EXCEEDED` with zero committed changes. Re-read the scoped data before deciding whether to apply another edit. A deliberate new submission after a confirmed failure needs a fresh key.
+
+**After commit.** An optional controller `onUpdateManyCommitted({ matchedCount, modifiedCount }, context)` runs once when the set changed something, with the existing best-effort [callback guarantees](./controllers#after-commit-callbacks). Use it for trusted cache invalidation. A callback failure cannot reverse the commit or replace a successful receipt. No individual subscription event or global count is published. Refresh the affected scoped queries after completion and reconcile independently on other clients.
 
 **Asynchronous execution.** Enable [asyncMutations](#asynchronous-native-mutations) alongside `updateMany`. Grant the async sibling and job fields too. The same resolver runs with renewed authority. A single set is one operation. On success `committed` is 1 and the receipt has both counts. Other operations and unsuccessful sets have null counts.
 

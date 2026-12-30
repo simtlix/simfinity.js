@@ -141,6 +141,10 @@ Use `examples/barber/README.md` for the Compose and seed commands. Shared HTTP a
 
 These checks mutate data. Use the isolated example Compose projects or a disposable database; never target a user's existing demo or production database. Keep generated PostgreSQL SDL/SQL/FK exports in ignored `examples/barber/postgres/generated/` and keep credentials, uploads and build output out of Git. See `simfinity-barber-examples.mdc` for the example boundaries.
 
+## Native async mutations and scoped set writes
+
+With the disposable replica-set and PostgreSQL URIs above, run `npm test -- async-mutation mutation-jobs mutation-results update-many client-descriptor-jobs client-mutations mcp-transaction` for the focused suites. The crash fixture starts separate processes and kills only its own writer. Keep coverage for a lost HTTP response, concurrent key reuse, live pending work, both sides of commit, fresh grants, rollback, and ID visibility at poll time. Trace the business collection or table independently of receipt writes. Check set updates in both modes, including version exhaustion, unsupported models and batch callbacks. Run the full suite for the shared lifecycle.
+
 ## Entity change subscriptions
 
 `tests/entity-changes.test.js` exercises native GraphQL subscriptions and schema identity, authorization, rejection of unsupported signals and cancellation. The after-commit suites verify that direct and nested deletes retain their controller callbacks and never publish. With disposable PostgreSQL and replica-set MongoDB URIs, `tests/integration/entity-changes-scale.test.js` checks candidate reads on 5,000 rows, relation scopes, permission revocation and rollback. The suite `tests/integration/entity-changes-fanout.test.js` exercises two API processes.

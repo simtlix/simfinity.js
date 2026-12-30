@@ -2886,7 +2886,20 @@ simfinity.addNoEndpointType(AddressType);
 
 ### Asynchronous mutations
 
-In source after 3.24.0, `createSchema(null, null, null, { asyncMutations: { namespace, owner, context } })` adds typed siblings to generated mutations. For example, submit `mutation { addserieAsync(input: { name: "Pilot" }) { jobId } }` and poll `mutationJob(jobId: $id) { status total committed errorCode }`. Transactions remain atomic. The server reloads authority and executes locally. See [setup, permissions and interrupted operations](docs/guide/server-side-operations.md#asynchronous-native-mutations).
+In source after 3.24.0, `createSchema(null, null, null, { asyncMutations: { namespace, owner, context } })` adds typed siblings to generated mutations. Use the native auth plugin and rebuild current authority for the same actor, workspace and optional tenant. Execution stays in the accepting server. Transactions remain atomic.
+
+```graphql
+mutation Start($key: ID!) {
+  addserieAsync(input: { name: "Pilot" }, idempotencyKey: $key) { jobId }
+}
+query Progress($id: ID!) {
+  mutationJob(jobId: $id) {
+    status total committed errorCode results { operationIndex operation id }
+  }
+}
+```
+
+Generate a fresh UUIDv4 per action. Retrying the same submission with this optional key recovers the handle while the receipt exists. Selecting a result ID checks current list visibility. A missing delete counts as zero. A stopped process leaves no replayable input. Reconcile pending or unknown work before starting another action. See [setup, grants, outcomes and retention](docs/guide/server-side-operations.md#asynchronous-native-mutations).
 
 ### Scoped set updates
 
@@ -3013,7 +3026,7 @@ Plugin 0.6.0 adds to `valid-model-schema` the embedded-value rule that Simfinity
 
 ## 🤖 MCP Generation
 
-Simfinity can automatically expose every generated GraphQL operation as a [Model Context Protocol](https://modelcontextprotocol.io) (MCP) tool. For each connected type you get one MCP tool per generated query and mutation — exactly mirroring the GraphQL surface:
+Simfinity can expose eligible GraphQL operations as [Model Context Protocol](https://modelcontextprotocol.io) (MCP) tools. Generated asynchronous submissions, `mutationJob` and scoped set updates stay GraphQL-only. Upgrade MCP alongside the runtime before enabling these options. The ordinary generated operations map to the following tools.
 
 | GraphQL operation | MCP tool name |
 | --- | --- |

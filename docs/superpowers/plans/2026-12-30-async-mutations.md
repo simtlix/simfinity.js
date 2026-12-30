@@ -6,7 +6,7 @@
 
 **Design.** Add `asyncMutations: { namespace, owner(context), context(owner) }` to the fourth schema argument. An explicit sibling such as `updateitemAsync` has the existing arguments and returns a handle. Only the same process starts the work. A new trusted context must resolve the same actor and workspace. Require native auth for the async root, its original root and the status query. Persist only a bounded receipt, never mutation arguments, documents, credentials or raw failures. A transaction counts top-level operations and has a single commit.
 
-**Constraints.** GraphQL 16, Node 18.18+ library, no new dependencies, independent engines. One server owns execution per namespace. No replay. Lost pending work is interrupted. A running record without a local execution has unknown outcome. A committed success supersedes that observation.
+**Constraints.** GraphQL 16, Node 18.18+ library, no new dependencies, independent engines. Only the accepting server schedules an execution. No replay. Pending stays pending even when the accepting process disappears. A running record without a matching local execution has unknown outcome. A committed success supersedes that observation.
 
 ## Tasks and review focus
 
@@ -14,3 +14,8 @@
 - [x] In `tests/async-mutations.test.js` fail first on absent roots. Test revoked authority, cross-workspace lookup, stale version, transaction rollback and redaction. In `packages/core/src/{runtime,async-mutations}.js` and auth, capture only coerced inputs, run the original native resolver and record SUCCEEDED inside its transaction. Check original root and transaction entry grants under the fresh context.
 - [x] Exercise real MongoDB and PostgreSQL in `tests/integration/async-mutation*.test.js`. Kill the child before commit and just after commit. Verify durable counts, no replay, post-commit hooks and unchanged sync schemas. Run `npm test -- async-mutation mutation-jobs` with disposable URIs.
 - [x] Update core types, README and the server guide. Run lint, package checks, docs and both engine suites. Commit the reviewed #255 boundary locally.
+
+## Review follow-up
+
+- [x] Reproduce cross-process polling, loss of the HTTP response, safe domain errors, missing-delete counts, scoped result IDs and generated MCP exposure.
+- [x] Deduplicate an optional UUIDv4 within the namespace, tenant, workspace and actor through the existing unique receipt key. Persist only a fingerprint and bounded outcome. Check current native list grants for each selected ID. Keep worker-free execution with an optional per-schema limit and activity count.
