@@ -161,3 +161,24 @@ it('refuses a copied schema with different root grants', async () => {
   expect(result.errors?.[0].extensions.code).toBe('FORBIDDEN');
   expect(jobs.size).toBe(0);
 });
+
+it.each(['PENDING', 'RUNNING'])('does not misclassify a %s receipt read across completion', async status => {
+  let release;
+  let disposed;
+  const wait = new Promise(resolve => { release = resolve; });
+  const done = new Promise(resolve => { disposed = resolve; });
+  const { call, store, read, jobs } = fixture({
+    context: async identity => { await wait; return identity; }, dispose: () => disposed(),
+  });
+  const { jobId } = (await call(add)).data.additemAsync;
+  if (status === 'RUNNING') await vi.waitFor(() => expect(jobs.get(jobId).status).toBe('RUNNING'));
+  const get = store.get;
+  store.get = async key => {
+    const snapshot = await get(key);
+    release();
+    await done;
+    return snapshot;
+  };
+  expect((await read(jobId)).status).toBe(status);
+  expect(await read(jobId)).toMatchObject({ status: 'SUCCEEDED', committed: 1 });
+});

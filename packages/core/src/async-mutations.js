@@ -14,7 +14,7 @@ const validId = id => typeof id === 'string' && id.length <= 128 && id.trim() !=
 // Capture the server startup scope, never the ambient state of a schema
 // builder or HTTP request. Load the runtime at server startup.
 const resource = new AsyncResource('SimfinityMutation');
-const active = new Set();
+const active = new Map();
 const statuses = ['PENDING', 'RUNNING', 'SUCCEEDED', 'FAILED', 'INTERRUPTED', 'UNKNOWN'];
 const publicCodes = new Set(['VERSION_CONFLICT', 'VERSION_EXHAUSTED', 'FORBIDDEN', 'UNAUTHENTICATED',
   'INVALID_INPUT', 'INVALID_VERSION', 'REQUIRED_VALUE', 'INVALID_FILTER_VALUE', 'INVALID_FILTER_PATH',
@@ -82,7 +82,7 @@ const run = async (store, options, pending, execute, args) => {
     }
     await store.replace(failure, 'RUNNING');
   } finally {
-    active.delete(pending.runId);
+    active.delete(pending.jobId);
     if (context != null) await options.dispose?.(context);
   }
 };
@@ -125,9 +125,12 @@ export const addAsyncMutations = ({ query, mutation, adapter, models, options })
       const identity = await identify(options.owner, context);
       if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(jobId)) return null;
       const key = { jobId, namespace: options.namespace, ...identity };
+      // A read can take a PENDING or RUNNING snapshot and complete after
+      // the executor has committed and retired. Sample activity before I/O.
+      const executing = active.get(jobId);
       const found = await store.get(key);
       if (!found || Object.keys(key).some(k => found[k] !== key[k])) return null;
-      if (!active.has(found.runId)) {
+      if (!executing || executing !== found.runId) {
         if (found.status === 'PENDING') return { ...found, status: 'INTERRUPTED' };
         if (found.status === 'RUNNING') return { ...found, status: 'UNKNOWN', committed: null };
       }
@@ -160,12 +163,12 @@ export const addAsyncMutations = ({ query, mutation, adapter, models, options })
           jobId: randomUUID(), namespace: options.namespace, ...identity, runId: randomUUID(),
           operation: field.name, status: 'PENDING', total, committed: 0,
         };
-        active.add(pending.runId);
+        active.set(pending.jobId, pending.runId);
         try {
           await store.create(pending);
           schedule(store, options, pending, execute.bind(null, schema), input);
         } catch (error) {
-          active.delete(pending.runId);
+          active.delete(pending.jobId);
           throw error;
         }
         return { jobId: pending.jobId };
