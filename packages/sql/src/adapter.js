@@ -56,6 +56,40 @@ export const createSQLAdapter = (sourcePlugin) => {
     if (!model || handles.get(model.name) !== model || !models.entities.some((item) => item.name === model.name)) throw new SimfinityError(`Invalid ${plugin.displayName} model handle`, 'INVALID_MODEL', 400);
     return model.name;
   };
+  const updateMany = safe(async (model, gqltype, args, patch, session, { versioned } = {}) => {
+    transactions.requireSession(session);
+    const name = nameOf(model);
+    const entity = models.entities.find((item) => item.name === name);
+    const scalar = key => entity.fields.find(field => field.name === key && field.kind === 'scalar' && !field.list && !field.version);
+    const plan = createQueryPlan(models, name, args, { mode: 'count', operators });
+    const supported = node => node && (node.kind === 'predicate'
+      ? !node.operand && node.path.length === 1 && scalar(node.path[0])
+      : ['and', 'or'].includes(node.kind) && node.terms.every(supported));
+    if (!supported(plan.where) || args.sort || args.pagination) {
+      throw new SimfinityError('Set updates require a filter on root scalars', 'UNSUPPORTED_QUERY', 400);
+    }
+    if (gqltype.name !== name || entity.fields.some(field => field.version) !== versioned || !Object.keys(patch).length) {
+      throw new SimfinityError('Invalid set update operation', 'UNSUPPORTED_UPDATE_MANY', 400);
+    }
+    const data = Object.fromEntries(Object.entries(patch).map(([key, value]) => {
+      const field = scalar(key);
+      if (!field || field.stateNames || field.scalar === 'ID' || key === 'id' || key.startsWith('_') || value == null) {
+        throw new SimfinityError('Set updates require non-null scalar assignments on eligible fields', 'UNSUPPORTED_UPDATE_MANY', 400);
+      }
+      return [field.storageName, plugin.values.encodeScalar(field, value)];
+    }));
+    const statement = plugin.compileUpdateMany(models, database, plan, { data, versioned }, configured);
+    const { rows: [row] } = await query(statement, session);
+    if (row?.invalid) throw new SimfinityError(`${name} stores an invalid version`, 'DATABASE_ERROR', 500);
+    if (row?.exhausted) throw new SimfinityError(`${name} has reached the maximum version`, 'VERSION_EXHAUSTED', 409);
+    const matchedCount = Number(row?.matchedCount);
+    const modifiedCount = Number(row?.modifiedCount);
+    if (!Number.isSafeInteger(matchedCount) || !Number.isSafeInteger(modifiedCount)
+      || modifiedCount < 0 || modifiedCount > matchedCount || (versioned && modifiedCount !== matchedCount)) {
+      throw new SimfinityError('Invalid set update counts', 'DATABASE_ERROR', 500);
+    }
+    return { matchedCount, modifiedCount };
+  });
   const execute = async (model, gqltype, args, session, mode, extra) => {
     const name = nameOf(model);
     const plan = createQueryPlan(models, name, args, { mode, operators, referenceEmptiness, quantifiers, valuePath, elementFrames });
@@ -149,6 +183,7 @@ export const createSQLAdapter = (sourcePlugin) => {
     // What the runtime may send: the plugin's queryFeatures, or the operators of 3.7.0 for a plugin without them.
     queryFeatures: plugin.queryFeatures,
     writeFeatures: Object.freeze({ optimisticConcurrency: true }),
+    ...(plugin.compileUpdateMany && { updateMany }),
     configure(value) {
       if (configured || prepared) throw new SimfinityError(`${plugin.displayName} configuration is already bound`, 'DATABASE_ALREADY_CONFIGURED', 409);
       configured = Object.freeze({ ...value });

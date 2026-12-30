@@ -41,6 +41,8 @@ export {
 export type {
   AfterCommitErrorDetails,
   AsyncMutationOptions,
+  UpdateManyOptions,
+  UpdateManyResult,
   MutationJobOwner,
   AfterCommitOptions,
   CommittedControllerCallbacks,

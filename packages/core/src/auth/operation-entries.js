@@ -30,13 +30,15 @@ export const OPERATION_ENTRY_PROTOCOL = 1;
 // custom_mutation, never are operations.
 // Async handles and opted-in transaction roots need the identical checks
 // at execution, without becoming eligible as transaction operations.
-const markerOf = field => field?.extensions?.simfinityMutation ?? field?.extensions?.simfinityAsync;
-const GENERATED_OPERATIONS = new Set(['save', 'update', 'delete', 'state_changed']);
+const markerOf = field => field?.extensions?.simfinityMutation ?? field?.extensions?.simfinityAsync
+  ?? field?.extensions?.simfinitySetSource;
+const GENERATED_OPERATIONS = new Set(['save', 'update', 'delete', 'state_changed', 'update_many']);
 
-// Whether a field is a generated mutation root, by its extensions.simfinityMutation marker.
+// A set update also needs the grants of its generated list without reading any rows.
 export const isGeneratedMutationRoot = (field) => {
   const marker = markerOf(field);
-  return marker !== null && typeof marker === 'object' && (GENERATED_OPERATIONS.has(marker.operation) || marker === field.extensions.simfinityAsync);
+  return marker !== null && typeof marker === 'object' && (GENERATED_OPERATIONS.has(marker.operation)
+    || marker === field.extensions.simfinityAsync || marker === field.extensions.simfinitySetSource);
 };
 
 // The entries Map of a generated root, created on first use in a non-enumerable property that cannot
@@ -89,7 +91,7 @@ export const hasOperationEntry = (field, instanceToken, permissionKey) => {
  * root with no entries passes, as a root no instance wrapped does when called directly.
  * @returns {Promise<void>}
  */
-export const authorizeOperation = async (rootField, parent, args, ctx, info) => {
+export const authorizeOperation = async (rootField, parent, args, ctx, info, patchFields) => {
   const marker = markerOf(rootField);
   if (marker === null || typeof marker !== 'object') return;
   const key = `${info.parentType.name}.${rootField.name}`;
@@ -109,6 +111,6 @@ export const authorizeOperation = async (rootField, parent, args, ctx, info) => 
   };
   for (const entry of latestFirst) {
     if (entry.isDeferred(info.schema)) continue;
-    await entry.run(parent, args, ctx, operationInfo);
+    await entry.run(parent, args, ctx, operationInfo, patchFields);
   }
 };

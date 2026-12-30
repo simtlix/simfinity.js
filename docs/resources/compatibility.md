@@ -15,6 +15,8 @@ This documentation covers Simfinity.js **{{ library.version }}**, for **MongoDB 
 
 [Asynchronous execution](../guide/server-side-operations#asynchronous-native-mutations) requires the native auth plugin and dedicated receipt storage. Enable it before preparing PostgreSQL DDL, then apply and validate the new table. Reserve the job collection on MongoDB. Existing applications that omit the option keep their schemas and storage.
 
+[Scoped set updates](../guide/server-side-operations#update-a-matching-set) require an explicit field allowlist, a write predicate, the generated list and update, and a compatible adapter. Reserve the generated `updateMany` roots, entity patch types and `UpdateManyResult`. Reconcile scoped reads after a batch. Version 3.24.0 rejects both new schema options. The published starters keep the synchronous defaults.
+
 ## Upgrade to 3.24.0
 
 Version 3.24.0 adds `entityChanges: 'typed'` to [entity change subscriptions](../guide/entity-changes) for MongoDB and PostgreSQL ([#249](https://github.com/simtlix/simfinity.js/issues/249)). Existing schemas keep their behavior. Version 3.23.0 rejects the string with `INVALID_SCHEMA_OPTIONS`. Keep `true` for the original event alone. Omitting the option or using `false` keeps subscriptions disabled.

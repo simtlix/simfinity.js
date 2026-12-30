@@ -80,6 +80,7 @@ For builds and hosting, see the [website maintainer guide](docs/.vitepress/READM
   - [Named Views](#named-views)
   - [Custom Mutations](#custom-mutations)
   - [Asynchronous mutations](#asynchronous-mutations)
+  - [Scoped set updates](#scoped-set-updates)
   - [Transaction mutation](#transaction-mutation)
   - [Working with Existing Mongoose Models](#working-with-existing-mongoose-models)
   - [Programmatic Data Access](#programmatic-data-access)
@@ -257,7 +258,7 @@ const schema = simfinity.createSchema(
   includedQueryTypes,     // Optional: Array of types to include in queries
   includedMutationTypes,  // Optional: Array of types to include in mutations
   includedCustomMutations, // Optional: Array of custom mutation names to include
-  { includedCustomQueries, transaction, entityChanges } // Optional schema options
+  { includedCustomQueries, transaction, entityChanges, asyncMutations, updateMany } // Optional schema options
 );
 ```
 
@@ -2886,6 +2887,34 @@ simfinity.addNoEndpointType(AddressType);
 ### Asynchronous mutations
 
 In source after 3.24.0, `createSchema(null, null, null, { asyncMutations: { namespace, owner, context } })` adds typed siblings to generated mutations. For example, submit `mutation { addserieAsync(input: { name: "Pilot" }) { jobId } }` and poll `mutationJob(jobId: $id) { status total committed errorCode }`. Transactions remain atomic. The server reloads authority and executes locally. See [setup, permissions and interrupted operations](docs/guide/server-side-operations.md#asynchronous-native-mutations).
+
+### Scoped set updates
+
+In source after 3.24.0, enable a uniform scalar assignment with the fourth schema argument. For a `Contact` registered as `contact` and `contacts`, install the native auth plugin, grant the list, update, set and field permissions, and supply a trusted write predicate.
+
+```js
+const schema = api.createSchema(null, null, null, {
+  updateMany: {
+    Contact: {
+      fields: ['description'],
+      scope: ({ context }) => ({ conditions: [
+        { field: 'workspace', value: context.workspace.id },
+        { field: 'editable', value: true },
+      ] }),
+    },
+  },
+});
+```
+
+```graphql
+mutation {
+  updateManycontact(where: {conditions: [{field: "kind", value: "company"}]}, patch: {description: "Annual review"}) {
+    matchedCount modifiedCount
+  }
+}
+```
+
+The caller filter, list scope and write predicate constrain a single database update. Protected versions advance together. Use ordinary writes for per-record hooks or relationships. With `asyncMutations`, `updateManycontactAsync` returns a job ID and the committed receipt includes the counts. See [eligibility, permissions and batch callbacks](docs/guide/server-side-operations.md#update-a-matching-set).
 
 ### Transaction mutation
 

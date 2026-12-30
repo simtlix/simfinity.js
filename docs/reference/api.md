@@ -155,7 +155,7 @@ const schema = simfinity.createSchema(
   includedQueryTypes,
   includedMutationTypes,
   includedCustomMutations,
-  { includedCustomQueries, transaction, entityChanges },
+  { includedCustomQueries, transaction, entityChanges, asyncMutations, updateMany },
 );
 ```
 
@@ -169,6 +169,8 @@ Before it creates any model, `createSchema()` validates the scope of every regis
 | `includedMutationTypes` | Array of the exact object-type instances passed to `connect()`. |
 | `includedCustomMutations` | Array of registered custom mutation names. |
 | `options` | Optional plain object. `includedCustomQueries` is an array of registered custom query names. Since 3.16.0, `transaction` adds the [transaction field](#the-transaction-option). Set `entityChanges` to `true` (3.23.0 or later) or `'typed'` (requires 3.24.0 or later) to enable [subscriptions](#configureentitychanges) on a configured runtime. It defaults to `false`. |
+
+In source after 3.24.0, [`asyncMutations`](../guide/server-side-operations#asynchronous-native-mutations) adds typed job handles and an owner-scoped query. [`updateMany`](../guide/server-side-operations#update-a-matching-set) adds a set mutation for each opted-in entity. Both need the native auth plugin. The options are independent. Declaring both also adds the async set mutation.
 
 Omitting an allowlist or passing `null` includes all registered entries in that category, and so does omitting `includedCustomQueries` or setting it to `null`. An empty array excludes that category's fields. Names that are not registered are ignored. String type names do not work in the first two arrays.
 

@@ -7,6 +7,7 @@ import { createTransactionCallbacks } from '@simtlix/simfinity-core/internal/tra
 import { assertEmbeddableType, createMongoModel } from './models.js';
 import { MONGO_QUERY_OPERATORS, createMongoQueries } from './queries.js';
 import { withMongoTransaction } from './transactions.js';
+import { unsupportedUpdateMany, updateMany } from './update-many.js';
 import { mutationJobs } from './mutation-jobs.js';
 import { createMongoIntegrity, readVersionMiss, versionFilter, updateOptions, versionTypeName, versionedUpdate } from './integrity.js';
 import {
@@ -627,6 +628,19 @@ export const createMongoAdapter = (options) => {
           versionTypeName(Model, getRegistrations())));
       }
       return mapQueryIdCastErrors(withSession(Model.findByIdAndDelete(id), session));
+    },
+    async updateMany(Model, gqltype, args, patch, session, { versioned } = {}) {
+      if (integrity.enabled) integrity.assertWrite(Model, session);
+      if (!session?.inTransaction?.() || session.client !== Model.db.getClient()) {
+        throw new SimfinityError('A set update requires an active model transaction', 'ACTIVE_TRANSACTION_REQUIRED', 400);
+      }
+      const registration = getRegistrations().find(entry => entry.model === Model && entry.gqltype === gqltype);
+      const operations = ['findById', 'findOne', 'findOneAndUpdate', 'findByIdAndUpdate', 'updateMany'];
+      if (!registration || (registration.stateMachine && Object.hasOwn(patch, 'state'))
+        || !batchesAggregate(Model) || !hasNoQueryHooks(Model, operations)
+        || Model.discriminators || operations.some(key => Model[key] !== mongoose.Model[key])) throw unsupportedUpdateMany();
+      const filter = await queries.buildUpdateMatch(args, gqltype);
+      return mapRegexErrors(filter, updateMany(Model, gqltype, filter, patch, session, versioned));
     },
     async find(Model, gqltype, args, session, { requiredId } = {}) {
       integrity.assertReady();

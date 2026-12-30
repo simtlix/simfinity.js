@@ -159,6 +159,7 @@ Controllers can also declare optional callbacks for work that should run only af
 | Callback | Arguments | Operation |
 | --- | --- | --- |
 | `onSaveCommitted` | `record, args, context` | Creation, including initialization of a state machine |
+| `onUpdateManyCommitted` | `counts, context` | A [scoped set update](./server-side-operations#update-a-matching-set) with at least one modification, in source after 3.24.0 |
 | `onUpdateCommitted` | `record, context` | Ordinary update |
 | `onDeleteCommitted` | `record, context` | Actual deletion; not a missing record |
 | `onTransitionCommitted` | `record, action, context` | State action; `action` is the registered name |

@@ -4,7 +4,7 @@ import { identifier, generatedName } from './schema/sql.js';
 import { describeRelationalSchema } from './schema/describe.js';
 import { initializeDatabase } from './schema/initialize.js';
 import { compileDatabaseSchema } from './schema/ddl.js';
-import { compileChildrenQuery, compileQuery } from './query/compiler.js';
+import { compileChildrenQuery, compileQuery, compileUpdateMany } from './query/compiler.js';
 import { markCaseFoldFailure } from './query/case-fold.js';
 import { compileRecord, compileRecordBatch, MAX_RECORD_BATCH_VALUES } from './record-statements.js';
 import { compileMutationJob } from './mutation-jobs.js';
@@ -46,6 +46,7 @@ export const postgresPlugin = (options) => ({
   compileChildrenQuery,
   compileRecord,
   compileMutationJob,
+  compileUpdateMany,
   compileRecordBatch,
   maxRecordBatchValues: MAX_RECORD_BATCH_VALUES,
   values: { createId: randomUUID, castId, encodeScalar, decodeScalar, encodeEmbedded: JSON.stringify },

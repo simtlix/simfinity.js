@@ -18,6 +18,8 @@ export type {
   AfterCommitErrorDetails,
   AfterCommitOptions,
   AsyncMutationOptions,
+  UpdateManyOptions,
+  UpdateManyResult,
   MutationJobOwner,
   CommittedControllerCallbacks,
   AuthPluginOptions,

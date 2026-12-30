@@ -18,6 +18,8 @@ export type {
   AfterCommitErrorDetails,
   AfterCommitOptions,
   AsyncMutationOptions,
+  UpdateManyOptions,
+  UpdateManyResult,
   MutationJobOwner,
   CommittedControllerCallbacks,
   AuthPluginOptions,
@@ -388,6 +390,21 @@ export interface SQLPlugin<
    * and return the updated row. A versioned deleteById must condition on that version and return its row.
    */
   compileRecord(description: Description, operation: SQLRecordOperation<Description['tables'][number], Id>): SQLStatement;
+  /**
+   * Optional atomic, scoped set update. The adapter passes encoded scalar assignments
+   * and a count plan without pagination. Return one row with matchedCount and modifiedCount.
+   * An invalid or exhausted managed version must prevent every write in the statement and
+   * set the corresponding boolean invalid or exhausted flag. A valid version advances
+   * once per match. Bind only to the precise read and write compilers being implemented.
+   */
+  compileUpdateMany?: ((
+    models: SQLModelDescription, description: Description, plan: QueryPlan,
+    operation: { data: Record<string, unknown>; versioned: boolean },
+    configuration?: Configuration | null,
+  ) => SQLStatement) & {
+    readonly compileQuery: SQLPlugin<Configuration, Client, Description, Result, Id>['compileQuery'];
+    readonly compileRecord: SQLPlugin<Configuration, Client, Description, Result, Id>['compileRecord'];
+  };
   /**
    * Optional native async mutations. Honor plan.mutationJobs in describeSchema.
    * Get matches the full owner key and returns one job column or no rows.

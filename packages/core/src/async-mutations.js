@@ -38,7 +38,7 @@ const identify = async (owner, context) => {
   return { actorId, workspaceId };
 };
 
-const jobTypes = () => {
+const jobTypes = (sets) => {
   const id = { type: new GraphQLNonNull(GraphQLID) };
   const handle = new GraphQLObjectType({ name: 'MutationJobHandle', fields: { jobId: id } });
   const status = new GraphQLEnumType({
@@ -49,6 +49,7 @@ const jobTypes = () => {
     fields: {
       jobId: id, status: { type: new GraphQLNonNull(status) }, total: { type: new GraphQLNonNull(GraphQLInt) },
       committed: { type: GraphQLInt }, operation: { type: new GraphQLNonNull(GraphQLString) },
+      ...(sets && { matchedCount: { type: GraphQLInt }, modifiedCount: { type: GraphQLInt } }),
       errorCode: { type: GraphQLString }, operationIndex: { type: GraphQLInt },
     },
   });
@@ -114,7 +115,8 @@ const operationInfo = (schema, field, args) => {
 export const addAsyncMutations = ({ query, mutation, adapter, models, options }) => {
   if (typeof adapter.mutationJobs !== 'function') throw invalid('adapter lacks mutation job storage');
   const store = adapter.mutationJobs(models);
-  const { handle, job } = jobTypes();
+  const sets = Object.values(mutation.getFields()).some(field => field.extensions.simfinityMutation?.operation === 'update_many');
+  const { handle, job } = jobTypes(sets);
   const reads = query.toConfig();
   const writes = mutation.toConfig();
   if (Object.hasOwn(reads.fields, 'mutationJob')) throw invalid('mutationJob is reserved');

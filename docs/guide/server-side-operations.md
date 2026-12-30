@@ -21,6 +21,7 @@ Examples use the selected runtime from [database setup](./databases#runtime-setu
 - One command that creates several records, of one type or several, in a single transaction: a [custom mutation with `saveObject()`](#create-several-records-in-one-custom-mutation).
 - Since 3.16.0, updating, deleting or running a state action on a record with its validators, controller hooks, nested writes and version checks, from a job, a hook or a custom mutation: [`updateObject()`, `deleteObject()` and `transitionObject()`](#update-delete-and-transition-from-code).
 - Since 3.16.0, a client or an agent that sends several generated writes, of several types, that must commit together: the opt-in [transaction mutation](./mutations#run-several-mutations-in-one-transaction), which server code can also execute [in-process](#execute-the-generated-schema-in-process).
+- In source after 3.24.0, one uniform scalar change within a write scope can [update a matching set](#update-a-matching-set). For a handle and a persistent receipt, use [asynchronous native mutations](#asynchronous-native-mutations).
 - Conditional updates, counters, upserts, leases, bulk changes and infrastructure rows without a business lifecycle: the [native model with the session](#use-the-native-model-for-atomic-operations).
 
 ## Asynchronous native mutations
@@ -72,6 +73,68 @@ The status query checks the current owner. A missing job or different owner retu
 Use a single serving process per namespace. Route submissions and polling there. A different process cannot distinguish lost work from a live execution elsewhere. Only the submitting process schedules the in-memory input. Restarting never resumes or replays it. A request timeout can lose the handle even after acceptance. Use host admission limits for outstanding work and a retention policy for completed receipts. There is no durable queue or exactly-once delivery guarantee.
 
 MongoDB requires a replica set and one registered connection. Reserve `__simfinity_mutation_jobs` and precreate the collection if the service cannot create it. PostgreSQL requires the option on the first schema build. Apply the generated job table with the usual initialization or migration before serving, and include `mutationJobs: true` when exporting its DDL from registrations. The same operation still uses the existing transaction retries, hooks and best-effort subscriptions.
+
+## Update a matching set
+
+Available in source after 3.24.0 ([#256](https://github.com/simtlix/simfinity.js/issues/256)). A uniform scalar assignment can run as one statement on MongoDB or PostgreSQL. For example, a staff member may edit a common description on every editable company visible in the active workspace. Register `Contact` with the singular endpoint `contact` and the list `contacts`. Keep `workspace` and `editable` server-controlled. This example assumes a read-only `DateTime` field called `updatedAt`.
+
+```js
+const schema = api.createSchema(null, null, null, {
+  updateMany: {
+    Contact: {
+      fields: ['description'],
+      updatedAt: 'updatedAt',
+      scope: ({ context }) => ({
+        conditions: [
+          { field: 'workspace', value: context.workspace.id },
+          { field: 'editable', value: true },
+        ],
+      }),
+    },
+  },
+});
+```
+
+```graphql
+mutation DescribeCompanies {
+  updateManycontact(
+    where: { conditions: [{ field: "kind", value: "company" }] }
+    patch: { description: "Annual review" }
+  ) {
+    matchedCount
+    modifiedCount
+  }
+}
+```
+
+**Who can write.** Install the native [authorization plugin](./authorization) on the original schema. Check the business permission on `Mutation.updateManycontact`. Simfinity also checks `Mutation.updatecontact` with `{ input: patch }` (no ID or version), `RootQueryType.contacts` with the caller's filter under `AND`, and the field permissions for every caller filter and assignment. Field rules run without a parent. Grant the selected `UpdateManyResult` fields as well. Like any GraphQL mutation, resolving the response can fail after the write commits.
+
+**Which rows change.** The database applies the intersection of the original caller group, the generated list's effective filters including `scope.find`, and the mandatory write group. Each can contain nested `AND` and `OR`. Server predicates can constrain fields marked `queryable: false`. Derive the write group from current trusted authority. The optional async mode rebuilds that authority first. Simfinity has no built-in tenant fields. Include every required partition and editable-row condition in the write policy, even when the list already restricts reads. Omission of a business constraint in host code cannot be detected by the framework.
+
+`scope({ context, session, patch })` may be asynchronous. It runs in each transaction attempt and must return a complete nonempty filter group or throw. Recheck contextual grants there when needed. The generated `update` middleware receives a frozen input without an ID. The usual list middleware and scope run on each attempt. Field `UPDATE` validators run once per attempt on the uniform input. Do not use rules requiring the current row, an individual approval or per-row history.
+
+| Capability | Contract |
+| --- | --- |
+| Filter | A nonempty `QLFilterGroup!` over direct stored scalars or enums. Use literal values and the native operators for the field. `IN []` matches nothing. Missing values, nulls, other empty lists, comparisons between paths, emptiness tests, quantified groups, joins, sort and pagination are rejected. Use scalar filters or groups in list scopes. |
+| Patch | A nonempty `ContactSetPatch!` derived from the generated update input and the explicit allowlist. Set non-null strings, numbers, booleans or primitive enum values. Omission leaves a field untouched. IDs, versions, read-only or computed fields, state actions, lists, embedded values and all relationships are excluded. |
+| Lifecycle | Types with `onUpdating`, `onUpdated`, `onUpdateCommitted` or type-level update validators require individual operations. Use ordinary mutations for normalization based on prior values, protected references, per-row audit or side effects. A timestamp can be managed through the optional `updatedAt` option. |
+| Counts | Zero matches succeeds. Equal values on an unversioned row produce zero modifications unless another value, such as the timestamp, changes. Each count must fit a nonnegative GraphQL Int. |
+| Optimistic concurrency | Every match advances its current version even for equal values. An exhausted or invalid version aborts the entire set. An older individual edit then conflicts after a successful set update. This operation has no per-row expected versions. It acts on the set matching at execution time. |
+
+One native transaction owns the update. On MongoDB it issues a single multi-update in the active replica-set session. Use binary collection collation and ordinary scalar paths. The command uses simple collation. Non-simple schema collation, discriminators, custom casts, relevant query or aggregate hooks, and assignment paths with setters, getters, immutability or custom validators are unsupported. Mongoose-managed timestamps can install such hooks. On PostgreSQL one parameterized statement counts matches and applies the same predicate in an `UPDATE`. PostgreSQL may scan the predicate twice. Neither path reads IDs into the application. The ordinary transaction mutation does not contain a set operation.
+
+**After commit.** An optional controller `onUpdateManyCommitted({ matchedCount, modifiedCount }, context)` runs once when the set changed something, with the existing best-effort [callback guarantees](./controllers#after-commit-callbacks). Use it for trusted cache invalidation. No individual subscription event or global count is published. Refresh the affected scoped queries after completion and reconcile independently on other clients.
+
+**Asynchronous execution.** Enable [asyncMutations](#asynchronous-native-mutations) alongside `updateMany`. Grant the async sibling and job fields too. The same resolver runs with renewed authority. A single set is one operation. On success `committed` is 1 and the receipt has both counts. Other operations and unsuccessful sets have null counts.
+
+```graphql
+mutation StartEdit($where: QLFilterGroup!, $patch: ContactSetPatch!) {
+  updateManycontactAsync(where: $where, patch: $patch) { jobId }
+}
+query EditProgress($id: ID!) {
+  mutationJob(jobId: $id) { status committed matchedCount modifiedCount errorCode }
+}
+```
 
 ## Write a parent and its children together
 

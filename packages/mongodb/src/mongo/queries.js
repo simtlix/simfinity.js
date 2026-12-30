@@ -1447,5 +1447,21 @@ const buildAggregationQuery = async (input, gqltype, aggregationExpression) => {
   return aggregateClauses;
 };
 
-  return { buildQuery, buildFilterGroupMatch, buildAggregationQuery };
+  const buildUpdateMatch = async (args, gqltype) => {
+    const stages = [];
+    const match = await collectFiltersAndLookups(args, gqltype, stages, {});
+    // A missing path on a supplied model can turn a negative predicate into
+    // a match for every row. Only accept direct stored scalar predicates.
+    const schema = getModel(gqltype).schema;
+    const stored = clause => Object.entries(clause).every(([key, value]) => {
+      if (key === '$or' || key === '$and') return value.every(stored);
+      const path = schema.path(key);
+      return path && !key.includes('.') && !path.$isMongooseArray && !path.castFunction();
+    });
+    if (!match || stages.length || args.pagination || args.sort || !stored(match.$match)) {
+      throw filterError('A set update requires one non-empty MongoDB match without joins or pagination', 'UNSUPPORTED_QUERY');
+    }
+    return match.$match;
+  };
+  return { buildQuery, buildFilterGroupMatch, buildAggregationQuery, buildUpdateMatch };
 };

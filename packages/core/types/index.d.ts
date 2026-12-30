@@ -358,8 +358,8 @@ export function buildErrorFormatter(callback?: (error: SimfinityError) => Error 
 export interface AfterCommitErrorDetails {
   committed: true;
   typeName: string;
-  operation: 'save' | 'update' | 'delete' | 'state_changed';
-  callbackName: 'onSaveCommitted' | 'onUpdateCommitted' | 'onDeleteCommitted' | 'onTransitionCommitted';
+  operation: 'save' | 'update' | 'delete' | 'state_changed' | 'update_many';
+  callbackName: 'onSaveCommitted' | 'onUpdateCommitted' | 'onDeleteCommitted' | 'onTransitionCommitted' | 'onUpdateManyCommitted';
   context: any;
 }
 export interface AfterCommitOptions {
@@ -398,6 +398,8 @@ export interface EntityChangeOptions {
 export interface CommittedControllerCallbacks {
   /** After the owning transaction commits; a detached result and the successful attempt's input. */
   onSaveCommitted?(record: any, args: any, context: any): void | Promise<void>;
+  /** Once per committed set with changes. No individual records or IDs. */
+  onUpdateManyCommitted?(counts: UpdateManyResult, context: any): void | Promise<void>;
   onUpdateCommitted?(record: any, context: any): void | Promise<void>;
   /** Called only when a record was actually deleted. */
   onDeleteCommitted?(record: any, context: any): void | Promise<void>;
@@ -526,6 +528,21 @@ export interface MutationJob extends MutationJobKey {
   committed: number;
   errorCode?: string;
   operationIndex?: number;
+  matchedCount?: number;
+  modifiedCount?: number;
+}
+
+export interface UpdateManyResult {
+  matchedCount: number;
+  modifiedCount: number;
+}
+
+export interface UpdateManyOptions {
+  fields: readonly string[];
+  /** A trusted write predicate in addition to the ordinary list scope. */
+  scope(input: { context: any; session: any; patch: Readonly<Record<string, unknown>> }): FilterGroup | Promise<FilterGroup>;
+  /** An optional read-only DateTime field stamped once per attempt. */
+  updatedAt?: string;
 }
 
 /**
@@ -535,6 +552,8 @@ export interface MutationJob extends MutationJobKey {
 export interface CreateSchemaOptions {
   /** Explicit same-process Async siblings and scoped mutationJob query. */
   asyncMutations?: AsyncMutationOptions;
+  /** Opt in by registered GraphQL type name. */
+  updateMany?: Record<string, UpdateManyOptions>;
   /** True exposes the enum signal. 'typed' also exposes per-entity selections. Requires {@link Runtime.configureEntityChanges}. */
   entityChanges?: boolean | 'typed';
   /**
@@ -833,6 +852,9 @@ export interface DatabaseAdapter<Model = any, Session = any> {
    * type here may not have it yet; `describeModels(registrations)` describes it either way.
    */
   prepare?(registrations: RuntimeRegistration<Model, Session>[], options: { createCollection: boolean; mutationJobs?: true }): void;
+  /** A single scoped set write inside the active transaction. Never drop a predicate. */
+  updateMany?(model: Model, type: GraphQLObjectType, args: Record<string, any>, patch: Record<string, any>,
+    session: Session, options: { versioned: boolean }): Promise<UpdateManyResult>;
   /** The success CAS must commit in the supplied business session. */
   mutationJobs?(models: Model[]): {
     create(job: MutationJob): Promise<void>;

@@ -8,6 +8,7 @@ import {
 } from './mutation-limits.js';
 import { changeProbe, createEntityChanges } from './entity-changes.js';
 import { registerChangeFields } from './auth/entity-changes.js';
+import { addSetUpdates, readSetOptions } from './update-many.js';
 import { addAsyncMutations, readAsyncOptions } from './async-mutations.js';
 import { createAfterCommit } from './after-commit.js';
 import {
@@ -4147,7 +4148,7 @@ const invalidSchemaOptions = (detail) => new SimfinityError(
   `createSchema options ${detail}`, 'INVALID_SCHEMA_OPTIONS', 500,
 );
 
-const SCHEMA_OPTION_KEYS = new Set(['includedCustomQueries', 'transaction', 'entityChanges', 'asyncMutations']);
+const SCHEMA_OPTION_KEYS = new Set(['includedCustomQueries', 'transaction', 'entityChanges', 'asyncMutations', 'updateMany']);
 
 // The root names an included endpoint type's generated mutations can have, whether or not its inputs
 // leave some of them out.
@@ -4206,7 +4207,8 @@ const readSchemaOptions = (options, includedMutationTypes, includedCustomMutatio
     throw invalidSchemaOptions('includedCustomQueries must be an array of strings, null or undefined');
   }
   const transaction = readTransactionConfig(options.transaction, includedMutationTypes, includedCustomMutations);
-  return { includedCustomQueries, transaction, entityChanges, asyncMutations: readAsyncOptions(options.asyncMutations) };
+  return { includedCustomQueries, transaction, entityChanges, asyncMutations: readAsyncOptions(options.asyncMutations),
+    updateMany: readSetOptions(options.updateMany) };
 };
 
 // The types whose collections a transaction's references count (planReferences, item 4): every type
@@ -4637,7 +4639,7 @@ const buildSubscription = (query, mutation, fields) => {
 const createSchema = (includedQueryTypes, includedMutationTypes, includedCustomMutations, options) => {
   Object.values(typesDict.types).forEach(({ controller }) => afterCommit.validate(controller));
   // Reject before models, resolvers or roots are built, so a rejected schema changes nothing.
-  const { includedCustomQueries, transaction, entityChanges, asyncMutations } = readSchemaOptions(options, includedMutationTypes,
+  const { includedCustomQueries, transaction, entityChanges, asyncMutations, updateMany } = readSchemaOptions(options, includedMutationTypes,
     includedCustomMutations);
   assertQueryNamesAvailable(includedQueryTypes, includedCustomQueries);
   assertViewsAvailable(includedQueryTypes, includedCustomQueries);
@@ -4731,13 +4733,18 @@ const createSchema = (includedQueryTypes, includedMutationTypes, includedCustomM
   const built = transaction && buildTransaction(transaction, query, mutation, shadowedRoots);
   if (built) mutation = withTransactionField(mutation, transaction.name, built.field);
 
+  if (updateMany) mutation = addSetUpdates({
+    mutation, query, adapter, options: updateMany, types: typesDict.types, updates: typesDictForUpdate.types,
+    group: QLFilterGroup, isProtected, hasApplicationResolver, prepareRead, executeMiddleware,
+    materializeModel, assertQueryConditions, afterCommit,
+  });
   if (asyncMutations) {
     const models = Object.values(typesDict.types).map(type => type.model).filter(Boolean);
     ({ query, mutation } = addAsyncMutations({ query, mutation, adapter, models, options: asyncMutations }));
   }
   const subscription = entityChanges && buildSubscription(query, mutation, changeFields);
   const schema = constructSchema(query, mutation, reserveVersionNames, subscription);
-  if (asyncMutations) registerNativeSchema(schema);
+  if (asyncMutations || updateMany) registerNativeSchema(schema);
   if (subscription) registerChangeFields(schema);
   if (built) recordTransactionState(built.field, built.state);
   captureSchemaRegistrations(schema, Object.values(typesDict.types).map((entry) => ({
