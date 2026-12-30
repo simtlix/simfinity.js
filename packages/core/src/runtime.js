@@ -4195,6 +4195,10 @@ const readSchemaOptions = (options, includedMutationTypes, includedCustomMutatio
     throw invalidSchemaOptions('must be a plain object');
   }
   const unknown = Reflect.ownKeys(options).find((key) => !SCHEMA_OPTION_KEYS.has(key));
+  if (unknown === 'updateMany') {
+    throw invalidSchemaOptions('no longer accept updateMany. Migrate write restrictions to extensions.scope.update_many '
+      + 'and block excluded fields with extensions.updateMany: false before removing the schema option.');
+  }
   if (unknown !== undefined) {
     throw invalidSchemaOptions(`has an unknown option ${String(unknown)}`);
   }

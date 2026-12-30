@@ -102,6 +102,7 @@ for (const engine of ['mongodb', 'postgres']) {
             update_many: async ({ args, context, session }) => {
               await context.beforeScope?.(session);
               args.editable = { value: true };
+              if (context.writableRole) args.role = { value: context.writableRole };
               if (context.allowedRoles) args.OR = context.allowedRoles.map(role => eq('role', role));
             },
             find: ({ args, context }) => {
@@ -335,6 +336,15 @@ for (const engine of ['mongodb', 'postgres']) {
       expect(await run(update, { where }, { ...writer, direct: [] })).toEqual({ matchedCount: 1, modifiedCount: 1 });
       singleWrite();
       expect((await readAll()).filter(row => row.description === 'new')).toMatchObject([{ role: 'client' }]);
+    });
+
+    it('requires both scalar conditions in the additional write scope', async () => {
+      await seed([{ role: 'partner' }, { role: 'partner', editable: false }, { role: 'client' }]);
+      expect(await run(update, { where }, { ...writer, writableRole: 'partner' })).toEqual({ matchedCount: 1, modifiedCount: 1 });
+      singleWrite();
+      const rows = await readAll();
+      expect(rows.filter(row => row.description === 'new')).toMatchObject([{ role: 'partner', editable: true, version: 2 }]);
+      expect(rows.filter(row => row.description === 'old').map(row => row.version)).toEqual([1, 1]);
     });
 
     it('intersects independent client, read and additional write disjunctions', async () => {

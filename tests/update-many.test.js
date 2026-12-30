@@ -36,13 +36,23 @@ const fixture = ({ permissions = {}, scope, controller, plugin = true,
 };
 
 it('derives the patch from writable inputs and leaves ordinary updates unchanged', async () => {
-  const { schema, run, api } = fixture();
+  const { schema, run } = fixture();
   expect(Object.keys(schema.getType('ItemSetPatch').getFields())).toEqual(['name']);
   const { updateitem } = schema.getMutationType().getFields();
   expect(getNamedType(updateitem.args[0].type).getFields().active).toBeDefined();
   expect((await run(update())).data.updateManyitem.matchedCount).toBe(3);
-  expect(() => api.createSchema(null, null, null, { updateMany: {} })).toThrow(
-    expect.objectContaining({ extensions: expect.objectContaining({ code: 'INVALID_SCHEMA_OPTIONS' }) }));
+});
+
+it('rejects the former schema map and directs hosts to migrate its write restrictions', () => {
+  const { api, adapter } = fixture();
+  const scope = vi.fn(() => visible);
+  const updateMany = { Item: { fields: ['name'], scope } };
+  expect(() => api.createSchema(null, null, null, { updateMany })).toThrow(expect.objectContaining({
+    message: expect.stringMatching(/updateMany.*migrate.*restrictions.*extensions\.scope\.update_many/i),
+    extensions: expect.objectContaining({ code: 'INVALID_SCHEMA_OPTIONS' }),
+  }));
+  expect(scope).not.toHaveBeenCalled();
+  expect(adapter.updateMany).not.toHaveBeenCalled();
 });
 
 it('keeps existing application types and custom roots when allocating set updates', () => {
