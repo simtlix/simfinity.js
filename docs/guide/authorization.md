@@ -64,7 +64,7 @@ A custom query or a named view is a root field too: name it under `RootQueryType
 
 For ordinary fields, an exact rule replaces the type's `'*'` rule. When both are absent, the default policy applies.
 
-::: warning Breaking change after 3.25.0 (unreleased)
+::: warning Breaking change in 3.25.1
 For [generated set updates](./server-side-operations#update-a-matching-set), install the matching native auth plugin on the original schema. Each installed plugin must explicitly grant `Mutation.updateManyserie` for the `serie` endpoint. Neither `Mutation['*']` nor `defaultPolicy: 'ALLOW'` grants it. Custom mutations keep ordinary permission resolution.
 
 Submitting a job requires a separate exact grant for `Mutation.updateManyserieAsync`. Execution checks both grants with fresh authority. A job can therefore be accepted and then fail with `FORBIDDEN` before writing. Both execution modes also check `Mutation.updateserie` with `{ input: patch }`, `RootQueryType.series`, and every client filter and patch field without a record parent. [Type scopes](./query-scope#set-updates) restrict which rows can change.

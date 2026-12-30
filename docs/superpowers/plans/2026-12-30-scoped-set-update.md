@@ -4,7 +4,7 @@
 
 **Goal.** [#256](https://github.com/simtlix/simfinity.js/issues/256) sets eligible scalar fields on matching records in one atomic database command.
 
-**Revised contract after 3.25.0.** The [migration guide](../../resources/compatibility.md#unreleased-set-updates) supersedes the original map below. Use type and field exclusions, the existing list scope, optional additional constraints under `scope.update_many` and exact grants for each generated root. Preserve single-statement writes and the lifecycle constraints.
+**Revised contract in 3.25.1.** The [migration guide](../../resources/compatibility.md#upgrade-to-3251) supersedes the original map below. Use type and field exclusions, the existing list scope, optional additional constraints under `scope.update_many` and exact grants for each generated root. Preserve single-statement writes and the lifecycle constraints.
 
 **Design shipped in 3.25.0.** A per-schema type allowlist names writable fields and requires a trusted write policy. Compose a validated native filter group with independent server predicates under AND. Each policy must be expressible at write time. Deny relations, non-compilable checks and per-record lifecycles. A controller may only participate via a deliberately defined set contract that preserves its obligations. A first use case is a plain company description change within an editable workspace. Existing per-row version receipts, relationship checks, state transitions and external effects remain on ordinary mutations.
 

@@ -5,6 +5,13 @@ Choose one starter for your application. Use Node.js 22.15.0 or newer.
 The manifests override GraphQL Tools utilities to the patched `^12.0.1` range
 until the Yoga dependency tree adopts it. Keep that override when copying these manifests.
 
+Eligible types expose set mutations in 3.25.1. Both starters deny these writes
+because they do not install a native authorization plugin. Before granting
+access, review the row scope and field permissions. Set `extensions.updateMany`
+to `false` on a type or field to exclude it. If upgrading from 3.25.0, migrate
+the old schema option before removing it. See the breaking change guide at
+https://simtlix.github.io/simfinity.js/resources/compatibility.html#upgrade-to-3-25-1
+
 ## MongoDB
 
 From the extracted directory:

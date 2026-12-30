@@ -235,7 +235,7 @@ On a schema rebuilt from SDL or introspection, the generator recognizes these fi
 generated names and signatures even when descriptions are unavailable. Custom fields that only
 share a prefix or suffix remain eligible. An application field with an indistinguishable signature
 may also be omitted on a rebuild. If you rename generated fields or types when rebuilding a schema,
-use a reviewed allowlist. In the [unreleased contract](../resources/compatibility#unreleased-set-updates), eligible types automatically expose set roots and generated result types can gain numeric suffixes on collision. Upgrade remote MCP processes **before** the runtime or limit them to an explicit list of existing tools. Older versions can expose the new operations as custom tools.
+use a reviewed allowlist. In the [3.25.1 contract](../resources/compatibility#upgrade-to-3-25-1), eligible types automatically expose set roots and generated result types can gain numeric suffixes on collision. Upgrade remote MCP processes **before** the runtime or limit them to an explicit list of existing tools. Older versions can expose the new operations as custom tools.
 
 ## Transaction tool
 

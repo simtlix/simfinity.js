@@ -90,7 +90,7 @@ Include them in any exhaustive list of kinds.
 | `asyncMutation` | `updateManybookAsync` | `source` names the original mutation, here `updateManybook`. The entity matches that root, or is `null` for a transaction. |
 | `mutationJob` | `mutationJob` | `null`. The query reads a receipt for the current owner. |
 
-**Unreleased breaking change after 3.25.0.** The source removes the `updateMany` schema option
+**Breaking change in 3.25.1.** Simfinity removes the `updateMany` schema option
 and generates set mutations for eligible entities. Discover them in `operations.mutation` and
 follow the `patch` argument to its input type, for example `types.BookSetPatch.fields`.
 Setting `extensions.updateMany: false` on a field excludes it from that patch while preserving

@@ -9,7 +9,7 @@
 
 **MCP tools for AI agents, generated from a [Simfinity.js](https://simtlix.github.io/simfinity.js/) GraphQL schema.** Each eligible root query and mutation becomes a tool with a generated input schema and description. Tools run through GraphQL, so your authorization, scopes and validation still apply. It is database-independent and works with MongoDB and PostgreSQL schemas alike.
 
-Since 3.25.0, generated asynchronous submissions, `mutationJob` and scoped set updates stay GraphQL-only. The unreleased runtime generates eligible set roots automatically. Upgrade remote MCP servers before upgrading the runtime or use an explicit allowlist of existing tools.
+Since 3.25.0, generated asynchronous submissions, `mutationJob` and scoped set updates stay GraphQL-only. Version 3.25.1 generates eligible set roots automatically. Upgrade remote MCP servers before upgrading the runtime or use an explicit allowlist of existing tools.
 
 **[Documentation](https://simtlix.github.io/simfinity.js/)** ·
 **[MCP guide](https://simtlix.github.io/simfinity.js/guide/mcp.html)** ·

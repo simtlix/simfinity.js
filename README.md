@@ -1912,7 +1912,7 @@ const PrivateDocumentType = new GraphQLObjectType({
 
 ### Scope Function Parameters
 
-`extensions.scope` must be a plain object whose keys are `find`, `get_by_id`, `aggregate` or, in the unreleased source, `update_many`. Values must be functions. [Set updates](#scoped-set-updates) always apply the list scope when present. Any other shape, such as a misspelled `getById` key, a key set to `undefined` (`{ find: undefined }`), an array, a bare function or `scope: undefined`, throws `INVALID_SCOPE` (500) from `connect()`, `addNoEndpointType()` or `createSchema()`. Non-enumerable keys are checked too. A scope changed into an invalid shape later fails every read of that type instead of being skipped.
+`extensions.scope` must be a plain object whose keys are `find`, `get_by_id`, `aggregate` or, since 3.25.1, `update_many`. Values must be functions. [Set updates](#scoped-set-updates) always apply the list scope when present. Any other shape, such as a misspelled `getById` key, a key set to `undefined` (`{ find: undefined }`), an array, a bare function or `scope: undefined`, throws `INVALID_SCOPE` (500) from `connect()`, `addNoEndpointType()` or `createSchema()`. Non-enumerable keys are checked too. A scope changed into an invalid shape later fails every read of that type instead of being skipped.
 
 Read scope functions receive the same parameters as middleware for consistency:
 
@@ -2903,7 +2903,7 @@ Generate a fresh UUIDv4 per action. Retrying the same submission with this optio
 
 ### Scoped set updates
 
-**Unreleased breaking change after 3.25.0.** The [migration guide](docs/resources/compatibility.md#unreleased-set-updates) covers the removal of the `updateMany` schema option. Eligible types get a set mutation when the schema includes their generated list and update. Set `extensions: { updateMany: false }` on the type to omit it, or on a field to omit just that assignment. Keep common restrictions in the existing list scope.
+**Breaking change in 3.25.1.** The [migration guide](docs/resources/compatibility.md#upgrade-to-3251) covers the removal of the `updateMany` schema option. Eligible types get a set mutation when the schema includes their generated list and update. Set `extensions: { updateMany: false }` on the type to omit it, or on a field to omit just that assignment. Keep common restrictions in the existing list scope.
 
 ```js
 const Contact = new GraphQLObjectType({
@@ -3040,7 +3040,7 @@ Plugin 0.6.0 adds to `valid-model-schema` the embedded-value rule that Simfinity
 
 ## 🤖 MCP Generation
 
-Simfinity can expose eligible GraphQL operations as [Model Context Protocol](https://modelcontextprotocol.io) (MCP) tools. Generated asynchronous submissions, `mutationJob` and scoped set updates stay GraphQL-only. Upgrade remote MCP servers before the runtime because eligible set roots are generated automatically in the unreleased source. The ordinary generated operations map to the following tools.
+Simfinity can expose eligible GraphQL operations as [Model Context Protocol](https://modelcontextprotocol.io) (MCP) tools. Generated asynchronous submissions, `mutationJob` and scoped set updates stay GraphQL-only. Upgrade remote MCP servers before the runtime because 3.25.1 generates eligible set roots automatically. The ordinary generated operations map to the following tools.
 
 | GraphQL operation | MCP tool name |
 | --- | --- |
@@ -4795,7 +4795,7 @@ Creates the final GraphQL schema with all connected types.
 - `includedQueryTypes` (array, optional): Limit query types to include
 - `includedMutationTypes` (array, optional): Limit mutation types to include  
 - `includedCustomMutations` (array, optional): Limit custom mutations to include
-- `options` (object, optional): `{ includedCustomQueries, transaction, entityChanges, asyncMutations }`. Since 3.25.0, `asyncMutations` adds [job handles](#asynchronous-mutations). The unreleased [scoped set update](#scoped-set-updates) contract uses type and field extensions. Set `entityChanges` to `true` for the event alone or `'typed'` (requires 3.24.0 or later) to also enable [entity field selection](#entity-change-subscriptions) on a configured runtime. `includedCustomQueries` lists the registered custom query names to include: omitted or `null` includes all, `[]` includes none, and unregistered names are ignored. Since 3.16.0, `transaction: { name?, types }` adds the [transaction mutation](#transaction-mutation) over the generated mutations of `types`, and requires the adapter to implement `assertTransactionModels` (`TRANSACTION_UNSUPPORTED` otherwise). A value that is not a plain object, such as an array, and any other key throw `INVALID_SCHEMA_OPTIONS` (500); an invalid `transaction` option throws it too: its shape, `name` and `types`, a `name` that collides with a registered mutation or with a root name the included types can generate, and the lack of an included endpoint type fail before any model is prepared, and only a collision with the built schema (the name against the roots actually built, or a derived type name that is already taken) and the lack of any operation left in it fail once the models are prepared
+- `options` (object, optional): `{ includedCustomQueries, transaction, entityChanges, asyncMutations }`. Since 3.25.0, `asyncMutations` adds [job handles](#asynchronous-mutations). The 3.25.1 [scoped set update](#scoped-set-updates) contract uses type and field extensions. Set `entityChanges` to `true` for the event alone or `'typed'` (requires 3.24.0 or later) to also enable [entity field selection](#entity-change-subscriptions) on a configured runtime. `includedCustomQueries` lists the registered custom query names to include: omitted or `null` includes all, `[]` includes none, and unregistered names are ignored. Since 3.16.0, `transaction: { name?, types }` adds the [transaction mutation](#transaction-mutation) over the generated mutations of `types`, and requires the adapter to implement `assertTransactionModels` (`TRANSACTION_UNSUPPORTED` otherwise). A value that is not a plain object, such as an array, and any other key throw `INVALID_SCHEMA_OPTIONS` (500); an invalid `transaction` option throws it too: its shape, `name` and `types`, a `name` that collides with a registered mutation or with a root name the included types can generate, and the lack of an included endpoint type fail before any model is prepared, and only a collision with the built schema (the name against the roots actually built, or a derived type name that is already taken) and the lack of any operation left in it fail once the models are prepared
 
 **Returns:**
 - `GraphQLSchema`: The complete GraphQL schema

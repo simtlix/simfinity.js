@@ -105,7 +105,7 @@ MongoDB requires a replica set and one registered connection. Reserve `__simfini
 
 ## Update a matching set
 
-**Unreleased breaking change after 3.25.0.** The [published 3.25.0 contract](https://github.com/simtlix/simfinity.js/blob/v3.25.0/docs/guide/server-side-operations.md#update-a-matching-set) takes a schema option. The code below uses the [new type and field declarations](../resources/compatibility#unreleased-set-updates).
+**Breaking change in 3.25.1.** The [published 3.25.0 contract](https://github.com/simtlix/simfinity.js/blob/v3.25.0/docs/guide/server-side-operations.md#update-a-matching-set) takes a schema option. The code below uses the [new type and field declarations](../resources/compatibility#upgrade-to-3-25-1).
 
 A staff member wants to update the description of every editable company in their current list. Put the shared list restriction in `scope.find`. Here `editable` adds a restriction just for this write. If every visible row is editable, omit `update_many`. The application supplies the authenticated context and stores the two read-only fields.
 
