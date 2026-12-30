@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { GraphQLError, GraphQLID, GraphQLObjectType, GraphQLSchema, GraphQLString, graphql } from 'graphql';
 import { expect, it, vi } from 'vitest';
 import { auth, createRuntime, SimfinityError } from '@simtlix/simfinity-core';
+import { submission } from '../packages/core/src/mutation-submission.js';
 import { createOptimisticMemoryAdapter } from './helpers/optimistic-memory-adapter.js';
 
 const owner = ({ actorId, workspaceId }) => ({ actorId, workspaceId });
@@ -22,7 +23,8 @@ const fixture = ({ plugin = true, context = owner, permissions = {}, hooks, midd
       return Object.entries(key).every(([name, value]) => job?.[name] === value) ? job : null;
     },
     replace: vi.fn(async (job, expected) => {
-      if (jobs.get(job.jobId)?.status !== expected) return false;
+      const current = jobs.get(job.jobId);
+      if (current?.status !== expected || current.runId !== job.runId) return false;
       jobs.set(job.jobId, job);
       return true;
     }),
@@ -95,14 +97,18 @@ it('runs transaction entry checks, rolls back, and masks error contents', async 
 });
 
 it('never overwrites atomic success after a lost commit reply', async () => {
-  const { call, adapter, read } = fixture();
+  const onError = vi.fn();
+  const idle = Promise.withResolvers();
+  const { call, adapter, read } = fixture({ settings: { onError, onActiveChange: count => { if (!count) idle.resolve(); } } });
   const original = adapter.withTransaction;
   adapter.withTransaction = async (...args) => {
     await original(...args);
     throw new Error('unknown outcome');
   };
   const { jobId } = (await call(add)).data.additemAsync;
-  await vi.waitFor(async () => expect(await read(jobId)).toMatchObject({ status: 'SUCCEEDED', committed: 1 }));
+  await idle.promise;
+  expect(await read(jobId)).toMatchObject({ status: 'SUCCEEDED', committed: 1 });
+  expect(onError).not.toHaveBeenCalled();
 });
 
 it('reports a confirmed rollback after an earlier attempt staged success', async () => {
@@ -119,7 +125,8 @@ it('reports a confirmed rollback after an earlier attempt staged success', async
 });
 
 it('preserves uncertainty when a terminal receipt cannot be persisted', async () => {
-  const { call, read, store } = fixture({ context: () => { throw new Error('sensitive'); } });
+  const onError = vi.fn();
+  const { call, read, store } = fixture({ context: () => { throw new Error('sensitive'); }, settings: { onError } });
   const original = store.replace.getMockImplementation();
   store.replace.mockImplementation((job, expected) => {
     if (job.status === 'FAILED') throw new Error('database down');
@@ -127,6 +134,7 @@ it('preserves uncertainty when a terminal receipt cannot be persisted', async ()
   });
   const { jobId } = (await call(add)).data.additemAsync;
   await vi.waitFor(async () => expect(await read(jobId)).toMatchObject({ status: 'UNKNOWN', committed: null }));
+  expect(onError.mock.calls).toEqual([[{ jobId, operation: 'additem', phase: 'persistence', errorCode: 'MUTATION_RECEIPT_UNAVAILABLE' }]]);
 });
 
 it('rejects lossy workspace identifiers and releases temporary execution contexts', async () => {
@@ -360,6 +368,7 @@ it.each([
   const f = fixture({ hooks: { onSaving() { throw cause; } }, settings: { onError } });
   const { jobId } = (await f.call(add)).data.additemAsync;
   await vi.waitFor(async () => expect(await f.read(jobId)).toMatchObject({ errorCode: expected, operationIndex: null }));
+  expect(onError.mock.calls[0][0]).not.toHaveProperty('operationIndex');
   expect(JSON.stringify([f.jobs.get(jobId), onError.mock.calls])).not.toMatch(/PRIVATE|hidden/);
 });
 
@@ -372,9 +381,102 @@ it('does not roll back a successful operation for an unrepresentable optional re
   expect(f.adapter.stored('Item', '1.25')).toBeTruthy();
 });
 
-it.each(['null', '"same"', '123'])('rejects invalid idempotency key %s before acceptance', async key => {
+it.each(['null', '"same"', '123', '"01234567-abcd-1abc-8def-0123456789ab"', '"01234567-abcd-4abc-0def-0123456789ab"'])('rejects invalid idempotency key %s before acceptance', async key => {
   const f = fixture();
   const result = await f.call(`mutation {additemAsync(input:{title:"x"}, idempotencyKey:${key}){jobId}}`);
   expect(result.errors[0].extensions.code).toBe('INVALID_INPUT');
   expect(f.jobs.size).toBe(0);
+});
+
+it('uses the actual transaction position even if an application error supplies its own', async () => {
+  const onError = vi.fn();
+  const f = fixture({ settings: { onError }, hooks: { onSaving(row, input) {
+    if (input.title !== 'bad') return;
+    const error = new SimfinityError('private', 'INVALID_VAT', 422);
+    error.extensions.operationIndex = 0;
+    throw error;
+  } } });
+  const { jobId } = (await f.call('mutation {transactionAsync(operations:[{additem:{title:"ok"}},{additem:{title:"bad"}}]){jobId}}')).data.transactionAsync;
+  const expected = { operationIndex: 1, errorCode: 'INVALID_VAT' };
+  await vi.waitFor(async () => expect(await f.read(jobId)).toMatchObject({ ...expected, status: 'FAILED', committed: 0 }));
+  expect(f.jobs.get(jobId)).toMatchObject(expected);
+  expect(onError).toHaveBeenCalledWith(expect.objectContaining(expected));
+  expect(f.adapter.stored('Item', '1000')).toBeNull();
+});
+
+it('normalizes UUID case without changing the submission or repeating the write', async () => {
+  const key = '01234567-abcd-4abc-8def-0123456789ab';
+  const onSaved = vi.fn();
+  const f = fixture({ hooks: { onSaved } });
+  const first = await f.call(retry(key));
+  expect(first.errors).toBeUndefined();
+  expect(await f.call(retry(key.toUpperCase()))).toEqual(first);
+  await vi.waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+});
+
+it('preserves scalar types and list order but ignores nested object key order in request fingerprints', () => {
+  const key = randomUUID();
+  const hash = input => submission(key, { ...owner(actor), namespace: 'unit' }, 'additem', { input }).requestHash;
+  expect(hash({ data: { a: 1, b: 2 } })).toBe(hash({ data: { b: 2, a: 1 } }));
+  const date = new Date(0);
+  const inputs = [1, '1', 1n, date, date.toISOString(), {}, { field: null }, [1, 2], [2, 1], 0, -0];
+  expect(new Set(inputs.map(hash)).size).toBe(inputs.length);
+});
+
+it.each([
+  'jobId', 'runId', 'namespace', 'actorId', 'workspaceId', 'tenantId', 'operation', 'requestHash', 'status', 'read failure',
+])('refuses an unverified insert after %s mismatch or failure', async mismatch => {
+  const onError = vi.fn();
+  const f = fixture({ settings: { onError } });
+  f.store.create = async job => {
+    const stored = mismatch === 'read failure' ? job : { ...job, [mismatch]: mismatch === 'status' ? 'SUCCEEDED' : 'other' };
+    f.jobs.set(job.jobId, stored);
+    throw new Error('private insert error');
+  };
+  f.store.get = async key => {
+    if (mismatch === 'read failure') throw new Error('private read error');
+    return f.jobs.get(key.jobId);
+  };
+  const response = await f.call(retry(randomUUID()));
+  expect(response.errors[0].extensions.code).toBe('MUTATION_RECEIPT_UNAVAILABLE');
+  expect(onError.mock.calls).toEqual([[expect.objectContaining({ phase: 'persistence', operation: 'additem' })]]);
+  expect(JSON.stringify([response, onError.mock.calls])).not.toContain('private');
+  expect(f.store.replace).not.toHaveBeenCalled();
+});
+
+it('closes a pending receipt before a delayed claim can leave it running', async () => {
+  const onError = vi.fn();
+  const idle = Promise.withResolvers();
+  const f = fixture({ settings: { onError, onActiveChange: count => { if (!count) idle.resolve(); } } });
+  const replace = f.store.replace.getMockImplementation();
+  let delayed;
+  f.store.replace.mockImplementation(async (job, expected) => {
+    if (job.status === 'RUNNING') {
+      delayed = () => replace(job, expected);
+      throw new Error('lost response');
+    }
+    const changed = await replace(job, expected);
+    await delayed();
+    return changed;
+  });
+  const { jobId } = (await f.call(add)).data.additemAsync;
+  await idle.promise;
+  expect(await f.read(jobId)).toMatchObject({ status: 'FAILED', committed: 0 });
+  expect(f.adapter.stored('Item', '1000')).toBeNull();
+  expect(onError.mock.calls).toEqual([[expect.objectContaining({ jobId, phase: 'execute' })]]);
+});
+
+it('leaves pending work unconfirmed when both the claim and the failure write are unavailable', async () => {
+  const onError = vi.fn();
+  const f = fixture({ settings: { onError } });
+  f.store.replace.mockRejectedValue(new Error('private outage'));
+  const key = randomUUID();
+  const first = await f.call(retry(key));
+  const { jobId } = first.data.additemAsync;
+  await vi.waitFor(() => expect(onError).toHaveBeenCalledWith(expect.objectContaining({ phase: 'persistence' })));
+  expect(await f.call(retry(key))).toEqual(first);
+  expect(await f.read(jobId)).toMatchObject({ status: 'PENDING', committed: 0 });
+  expect(f.adapter.stored('Item', '1000')).toBeNull();
+  expect(onError.mock.calls).toEqual([[expect.objectContaining({ jobId, phase: 'persistence', errorCode: 'MUTATION_RECEIPT_UNAVAILABLE' })]]);
+  expect(JSON.stringify(onError.mock.calls)).not.toContain('private');
 });

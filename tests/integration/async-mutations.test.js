@@ -106,7 +106,8 @@ for (const mode of ['mongo', 'mongo-transactional', 'postgres']) {
         for (const mutation of ['additemAsync(input:{name:"invalid"})', 'transactionAsync(operations:[{additem:{name:"invalid"}}])']) {
           await waitFor(await submit(mutation), { status: 'FAILED', errorCode: 'INVALID_VAT' });
         }
-        expect(errors.map(x => x.errorCode)).toEqual(['DUPLICATE_KEY', 'INVALID_VAT', 'INVALID_VAT']);
+        // The receipt can already be visible while the writer still awaits its acknowledgement.
+        await expect.poll(() => errors.map(x => x.errorCode).sort()).toEqual(['DUPLICATE_KEY', 'INVALID_VAT', 'INVALID_VAT']);
         expect(JSON.stringify(errors)).not.toMatch(/protected|unique-value|stack/);
       } finally {
         delete controller.onSaving;

@@ -72,7 +72,7 @@ Append `Async` to a generated add, update, delete, state action, set update or t
 
 The original arguments keep their types. The extra `idempotencyKey: ID` is optional. Generate a UUIDv4 with `crypto.randomUUID()` once per logical action and keep it until you receive the handle. If the HTTP response gets lost, resubmit the **same** operation and variables with that key. Omitting it creates an independent job every time. Explicit null and malformed keys fail with `INVALID_INPUT`.
 
-- A unique insert claims the key within the namespace, tenant, workspace and actor. Concurrent requests and retries return the same job ID while the receipt exists. The accepting server alone schedules the work.
+- A unique insert claims the key within the namespace, tenant, workspace and actor. Concurrent requests and retries return the same job ID while the receipt exists. The accepting server alone schedules the work. If the insert reply is lost, that server continues only after verifying its own pending receipt, including the execution ID. A retry that finds an existing receipt recovers the handle without scheduling it again.
 - Reusing a key for another source operation or different coerced input returns `IDEMPOTENCY_CONFLICT`. Input object order and response selections do not matter. List order and omitted versus null values do. Use stable plain-data scalar values. The store retains a derived identifier and request fingerprint. It never stores the key, inputs, credentials, documents or raw exceptions.
 - A retry still requires current submission permission. Polling requires a current authenticated owner and field grants. An unknown ID or another owner's ID returns null. A new key after a timeout can duplicate the business operation. Reconcile before starting a new action.
 
@@ -80,17 +80,19 @@ The original arguments keep their types. The extra `idempotencyKey: ID` is optio
 
 | Status | What the caller knows |
 | --- | --- |
-| PENDING | Accepted. No executor has claimed it yet. If the submitting process died here, the receipt can remain pending indefinitely. Reading it never cancels a live submission. |
+| PENDING | The receipt exists and shows no claim. A crash, an unconfirmed insert or an outage that prevents recording a failed claim can leave it pending indefinitely. Reading it never cancels a live submission. |
 | RUNNING | The local executor claimed it. No partial transaction commits are visible. |
 | UNKNOWN | The stored state is RUNNING and this schema has no matching local execution. Another process may still be working. The committed count is null. Poll again and reconcile against current data. |
 | SUCCEEDED | The receipt and writes committed together. Post-commit effects may still be running. |
-| FAILED | The transaction did not commit. A conditional failure update cannot overwrite committed success. |
+| FAILED | The server recorded a failed claim or execution. No business changes committed. A conditional failure update cannot overwrite committed success. |
 
 `total` counts requested top-level operations. On success `committed` counts non-null record results. A missing delete contributes zero. A successful deletion contributes one with a null ID. Each returned entry has the zero-based `operationIndex` and source `operation`. Nested writes add no entries. The transaction's existing operation limit bounds the result. Set updates report counts separately and have an empty `results` list.
 
 An ID in storage grants no read access. Selecting `results.id` can add one point lookup per eligible result. It requires the current generated list on this schema, its `scope.find`, and permission to use and select the ID, including checks without a parent. The check uses the list path, independently of `scope.get_by_id`. It returns null for missing or inaccessible records, incompatible or custom ID resolvers, unrepresentable IDs, IDs longer than 256 characters, and failed lookups. Use current primary reads when visibility depends on recent writes or revocations. Replicas can lag. Grant access to operation names and counts separately. Query business fields through the ordinary scoped queries.
 
 A failure reports a [safe error code](../reference/errors) and, when known, the failing transaction index. Use a static uppercase domain code such as `INVALID_VAT` with a 4xx status on an application Error's `extensions`. GraphQL errors use Simfinity's normal classification. Codes begin with a letter and contain at most 64 uppercase letters, digits and underscores. Never encode user data in a code. Native duplicate-key failures report `DUPLICATE_KEY`. Other private errors become `MUTATION_FAILED`. The optional `onError` receives only the job ID, source operation, phase, error code and optional index. Phases cover execution, persistence, disposal and activity reporting. Without a reporter, or if it fails, the same safe summary goes to the error console.
+
+The `execute` phase is reported only after the server confirms a `FAILED` receipt for that execution. A lost commit reply cannot turn a committed success into an execution alert. If the server cannot confirm the insert or record the failure, it reports `persistence` with `MUTATION_RECEIPT_UNAVAILABLE`. Check the receipt and reconcile against current data before taking further action. A persistence alert alone cannot tell you whether the business change committed.
 
 ### Operate the server
 

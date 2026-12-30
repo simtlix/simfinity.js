@@ -41,9 +41,22 @@ const identify = async (owner, context) => {
 };
 
 const sameOwner = (a, b) => a.actorId === b.actorId && a.workspaceId === b.workspaceId && a.tenantId === b.tenantId;
+const matches = (found, key) => found && found.jobId === key.jobId && found.namespace === key.namespace && sameOwner(found, key);
 const lookup = async (store, key, options) => {
   const found = await persist(options, { jobId: key.jobId, operation: 'mutationJob' }, () => store.get(key));
-  return found && found.jobId === key.jobId && found.namespace === key.namespace && sameOwner(found, key) ? found : null;
+  return matches(found, key) ? found : null;
+};
+
+// The insert may have committed before its reply was lost. Only this
+// submission still has the matching run ID and the input to schedule it.
+const insert = async (store, pending, key) => {
+  try { return await store.create(pending); }
+  catch (error) {
+    const found = await store.get(key);
+    if (!matches(found, key) || found.runId !== pending.runId || found.status !== 'PENDING'
+      || found.operation !== pending.operation || found.requestHash !== pending.requestHash) throw error;
+    return true;
+  }
 };
 
 const jobTypes = (sets, query, hasApplicationResolver) => {
@@ -101,12 +114,12 @@ const report = (options, job, phase, errorCode = 'MUTATION_FAILED', operationInd
   try { Promise.resolve(options.onError(summary)).catch(fallback); } catch { fallback(); }
 };
 
+const receiptUnavailable = 'MUTATION_RECEIPT_UNAVAILABLE';
 const persist = async (options, job, action) => {
   try { return await action(); }
   catch {
-    const code = 'MUTATION_RECEIPT_UNAVAILABLE';
-    report(options, job, 'persistence', code);
-    throw new SimfinityError('Mutation receipt unavailable', code, 503);
+    report(options, job, 'persistence', receiptUnavailable);
+    throw new SimfinityError('Mutation receipt unavailable', receiptUnavailable, 503);
   }
 };
 
@@ -138,13 +151,15 @@ const summarize = (field, roots, value) => {
   return { committed: results.length, results };
 };
 
-// A failed attempt can stage success and then roll back. A failure must
-// win a database CAS against this RUNNING attempt, even after a lost reply.
+// A failed attempt can stage success and then roll back. Only report a
+// failure that replaced this run's receipt, even after a lost commit reply.
 const run = async (store, options, pending, identity, execute, classifyThrown) => {
   const running = { ...pending, status: 'RUNNING' };
+  let claimed = false;
   let context;
   try {
-    if (!await store.replace(running, 'PENDING')) return;
+    claimed = await store.replace(running, 'PENDING');
+    if (!claimed) return;
     context = await options.context({ ...identity });
     if (context == null || !sameOwner(await identify(options.owner, context), pending)) throw new ForbiddenError();
     const finish = async (session, result) => {
@@ -158,8 +173,10 @@ const run = async (store, options, pending, identity, execute, classifyThrown) =
     const index = indexed ? error.operationIndex : undefined;
     const failure = { ...running, status: 'FAILED', errorCode, finishedAt: new Date().toISOString() };
     if (Number.isInteger(index) && index >= 0 && index < pending.total) failure.operationIndex = index;
-    report(options, pending, 'execute', errorCode, failure.operationIndex);
-    await store.replace(failure, 'RUNNING');
+    // Close PENDING first if the claim threw. A delayed claim then either
+    // loses that race or has already moved this run to RUNNING.
+    const recorded = (!claimed && await store.replace(failure, 'PENDING')) || await store.replace(failure, 'RUNNING');
+    if (recorded) report(options, pending, 'execute', errorCode, failure.operationIndex);
   } finally {
     if (context != null) {
       try { await options.dispose?.(context); } catch { report(options, pending, 'dispose'); }
@@ -245,12 +262,13 @@ export const addAsyncMutations = ({ query, mutation, adapter, models, options, h
         const input = snapshotArguments(args, field.args);
         const owner = { namespace: options.namespace, ...identity };
         const { jobId, requestHash } = submission(args.idempotencyKey, owner, field.name, input);
+        const key = { jobId, ...owner };
         const pending = {
-          jobId, ...owner, runId: randomUUID(), createdAt: new Date().toISOString(),
+          ...key, runId: randomUUID(), createdAt: new Date().toISOString(),
           operation: field.name, status: 'PENDING', total, committed: 0, ...(requestHash && { requestHash }),
         };
         const recover = async () => {
-          const prior = requestHash && await lookup(store, { jobId, ...owner }, options);
+          const prior = requestHash && await lookup(store, key, options);
           if (!prior) return null;
           if (prior.operation !== field.name || prior.requestHash !== requestHash) {
             throw new SimfinityError('Key already used for another submission', 'IDEMPOTENCY_CONFLICT', 409);
@@ -265,7 +283,7 @@ export const addAsyncMutations = ({ query, mutation, adapter, models, options, h
         activity(1, pending);
         let scheduled = false;
         try {
-          if (await persist(options, pending, () => store.create(pending)) === false) {
+          if (await persist(options, pending, () => insert(store, pending, key)) === false) {
             const prior = await recover();
             if (prior) return prior;
             throw new SimfinityError('Submission conflict', 'IDEMPOTENCY_CONFLICT', 409);
@@ -274,7 +292,7 @@ export const addAsyncMutations = ({ query, mutation, adapter, models, options, h
           active.set(jobId, pending.runId);
           resource.runInAsyncScope(() => setImmediate(() => {
             run(store, options, pending, identity, perform, classifyThrown)
-              .catch(() => report(options, pending, 'persistence'))
+              .catch(() => report(options, pending, 'persistence', receiptUnavailable))
               .finally(() => {
                 if (active.get(jobId) === pending.runId) active.delete(jobId);
                 activity(-1, pending);
