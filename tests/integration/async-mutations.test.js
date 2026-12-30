@@ -8,7 +8,8 @@ import pg from 'pg';
 import { auth, createMongoAdapter, createRuntime } from '../../packages/mongodb/src/index.js';
 import { createPostgres } from '../../packages/postgres/src/index.js';
 
-const actor = { id: 'writer', space: 'sales', allowed: true };
+const actor = { grant: randomUUID(), allowed: true };
+const other = { grant: randomUUID(), allowed: true };
 const mongo = process.env.SIMFINITY_MONGODB_URI;
 const postgres = process.env.SIMFINITY_POSTGRES_URI;
 
@@ -24,21 +25,22 @@ for (const mode of ['mongo', 'mongo-transactional', 'postgres']) {
       onTransitionCommitted: (_, action) => { committed.push(action); },
       onDeleteCommitted: () => { committed.push('delete'); },
     };
-    let allowed = true;
+    let refreshed;
     const errors = [];
     let connection;
     let pool;
     let schema;
-    const run = async (source, contextValue = actor) => {
-      const result = await graphql({ schema, source, contextValue });
+    let alternate;
+    const run = async (source, contextValue = actor, target = schema) => {
+      const result = await graphql({ schema: target, source, contextValue });
       expect(result.errors).toBeUndefined();
       return Object.values(result.data)[0];
     };
-    const submit = async operation => (await run(`mutation { ${operation} { jobId } }`)).jobId;
-    const status = (jobId, ctx) => run(`{ mutationJob(jobId: "${jobId}") {
+    const submit = async (operation, ctx, target) => (await run(`mutation { ${operation} { jobId } }`, ctx, target)).jobId;
+    const status = (jobId, ctx, target) => run(`{ mutationJob(jobId: "${jobId}") {
       jobId status total committed errorCode operationIndex
-    } }`, ctx);
-    const waitFor = (jobId, expected) => expect.poll(() => status(jobId), { interval: 20, timeout: 5000 })
+    } }`, ctx, target);
+    const waitFor = (jobId, expected, ctx, target) => expect.poll(() => status(jobId, ctx, target), { interval: 20, timeout: 5000 })
       .toMatchObject({ jobId, ...expected });
     const rows = () => run('{ items { id name version } }');
 
@@ -61,18 +63,22 @@ for (const mode of ['mongo', 'mongo-transactional', 'postgres']) {
         namespace, revision: 'v1',
         transport: { publish: (_, event) => { events.push(event.kind); }, subscribe: () => () => {} },
       });
-      schema = api.createSchema(null, null, null, {
+      const build = name => api.createSchema(null, null, null, {
         transaction: { types: [Item] },
         asyncMutations: {
-          namespace,
+          namespace: name,
           onError: summary => errors.push(summary),
-          owner: ctx => ({ actorId: ctx.id, workspaceId: ctx.space }),
-          context: owner => ({ id: owner.actorId, space: owner.workspaceId, allowed }),
+          ownerKey: async ctx => ctx.grant,
+          context: grant => ({ grant, allowed: true, ...refreshed }),
         },
       });
-      auth.createAuthPlugin({ WorkItem: { id: (_, args, ctx) => !ctx.denied }, Mutation: { additem: (_, args, context) => context.allowed } }, {
+      schema = build(namespace);
+      alternate = build(`${namespace}_other`);
+      const plugin = auth.createAuthPlugin({ WorkItem: { id: (_, args, ctx) => !ctx.denied }, Mutation: { additem: (_, args, context) => context.allowed } }, {
         defaultPolicy: 'ALLOW',
-      }).onSchemaChange({ schema });
+      });
+      plugin.onSchemaChange({ schema });
+      plugin.onSchemaChange({ schema: alternate });
       if (sql) await api.initializeDatabase();
       else {
         await model.createCollection();
@@ -131,12 +137,30 @@ for (const mode of ['mongo', 'mongo-transactional', 'postgres']) {
       expect(receipt.results).toEqual(byName.map(({ id }, operationIndex) => ({ id, operation: 'additem', operationIndex })));
       expect(await submit(command)).toBe(jobId);
       expect((await run(query, { ...actor, denied: true })).results.map(x => x.id)).toEqual([null, null]);
-      expect(await run(query, { ...actor, space: 'another' })).toBeNull();
+      expect(await run(query, other)).toBeNull();
       const gone = await submit(`deleteitemAsync(id:"${byName[0].id}", version:1)`);
       await waitFor(gone, { status: 'SUCCEEDED', committed: 1 });
       await waitFor(await submit(`deleteitemAsync(id:"${byName[0].id}", version:1)`), { status: 'SUCCEEDED', committed: 0 });
       expect((await run(query)).results.map(x => x.id)).toEqual([null, byName[1].id]);
       expect((await run(query.replace(jobId, gone))).results).toEqual([{ id: null, operationIndex: 0, operation: 'deleteitem' }]);
+    });
+
+    test('isolates the same submission key by opaque owner and namespace in one receipt store', async () => {
+      const command = `additemAsync(idempotencyKey:"${randomUUID()}", input:{name:"shared"})`;
+      const clients = [[actor, schema], [other, schema], [actor, alternate]];
+      const ids = await Promise.all(clients.map(([ctx, target]) => submit(command, ctx, target)));
+      expect(new Set(ids).size).toBe(3);
+      for (const [index, [ctx, target]] of clients.entries()) {
+        await waitFor(ids[index], { status: 'SUCCEEDED', committed: 1 }, ctx, target);
+        expect(await submit(command, ctx, target)).toBe(ids[index]);
+        for (const id of ids) {
+          if (id === ids[index]) continue;
+          expect(await run(`{ mutationJob(jobId:"${id}") {
+            jobId operation status createdAt finishedAt committed errorCode results { id }
+          } }`, ctx, target)).toBeNull();
+        }
+      }
+      expect(await rows()).toHaveLength(3);
     });
 
     test('recovers an accepted job after an HTTP response is lost without a second insert', async () => {
@@ -184,8 +208,8 @@ for (const mode of ['mongo', 'mongo-transactional', 'postgres']) {
         jobId = await submit('additemAsync(input:{name:"delayed"})');
         await expect.poll(() => inside, { timeout: 5000 }).toBe(true);
         expect(await status(jobId)).toMatchObject({ status: 'RUNNING', total: 1, committed: 0 });
-        expect(await status(jobId, { ...actor, id: 'reader' })).toBeNull();
-        expect(await status(jobId, { ...actor, space: 'support' })).toBeNull();
+        expect(await status(jobId, other)).toBeNull();
+        expect(await status(jobId, actor, alternate)).toBeNull();
         expect(await rows()).toEqual([]);
         expect(committed).toEqual([]);
         expect(events).toEqual([]);
@@ -197,7 +221,7 @@ for (const mode of ['mongo', 'mongo-transactional', 'postgres']) {
       await expect.poll(() => committed).toEqual(['delayed']);
       await expect.poll(() => events).toEqual(['CREATED']);
       expect(await rows()).toEqual([{ id: expect.any(String), name: 'delayed', version: 1 }]);
-      expect(await status(jobId, { ...actor, space: 'support' })).toBeNull();
+      expect(await status(jobId, other)).toBeNull();
     }, 15000);
 
     test('shares version checks and post-commit semantics for updates, transitions and deletes', async () => {
@@ -232,16 +256,27 @@ for (const mode of ['mongo', 'mongo-transactional', 'postgres']) {
       expect(events).toEqual(['CREATED', 'UPDATED']);
     }, 15000);
 
-    test('rechecks the original mutation grant against the fresh owner context', async () => {
-      const before = await rows();
-      allowed = false;
+    test.each([
+      ['mutation permission', { allowed: false }],
+      ['owner key', { grant: other.grant }],
+    ])('rejects a changed %s in the fresh execution context before writing', async (_, change) => {
+      refreshed = change;
+      let attempts = 0;
+      controller.onSaving = () => { attempts++; };
       try {
-        await waitFor(await submit('additemAsync(input:{name:"revoked"})'), {
-          status: 'FAILED', committed: 0, errorCode: 'FORBIDDEN',
-        });
-        expect(await rows()).toHaveLength(before.length);
+        const jobId = await submit('additemAsync(input:{name:"revoked"})');
+        await waitFor(jobId, { status: 'FAILED', committed: 0, errorCode: 'FORBIDDEN' });
+        expect(await status(jobId, other)).toBeNull();
+        expect(attempts).toBe(0);
+        expect(await rows()).toEqual([]);
+        expect(committed).toEqual([]);
+        expect(events).toEqual([]);
+        await expect.poll(() => errors.filter(error => error.jobId === jobId)).toEqual([
+          { jobId, operation: 'additem', phase: 'execute', errorCode: 'FORBIDDEN' },
+        ]);
       } finally {
-        allowed = true;
+        refreshed = undefined;
+        delete controller.onSaving;
       }
     }, 15000);
 

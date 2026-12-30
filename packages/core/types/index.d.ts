@@ -500,24 +500,17 @@ export interface MutationLimitsOptions {
   maxTransactionOperations?: number;
 }
 
-export interface MutationJobOwner {
-  /** Include whenever the workspace or actor IDs are tenant-relative. */
-  tenantId?: string;
-  actorId: string;
-  workspaceId: string;
-}
-
 export interface AsyncMutationOptions {
   namespace: string;
-  /** Derive current identity from trusted server context or deny access. */
-  owner(context: any): MutationJobOwner | Promise<MutationJobOwner>;
-  /** Rebuild authority for this operation without retaining the submitting request. */
-  context(owner: MutationJobOwner): any;
+  /** Stable, unique within the namespace and stored verbatim. Derive from trusted context, never credentials. */
+  ownerKey(context: any): string | Promise<string>;
+  /** Rebuild current authority for this key without retaining the submitting request. */
+  context(ownerKey: string): any;
   dispose?(context: any): void | Promise<void>;
   /** Maximum outstanding submissions on this schema, through disposal. */
   maxActive?: number;
   onActiveChange?(count: number): void;
-  /** A sanitized summary only. No input, cause, error message or actor. */
+  /** A sanitized summary only. No input, cause, error message or owner key. */
   onError?(summary: Readonly<{
     jobId: string;
     operation: string;
@@ -527,7 +520,8 @@ export interface AsyncMutationOptions {
   }>): void | Promise<void>;
 }
 
-export interface MutationJobKey extends MutationJobOwner {
+export interface MutationJobKey {
+  ownerKey: string;
   namespace: string;
   jobId: string;
 }

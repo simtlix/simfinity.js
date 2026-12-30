@@ -2886,7 +2886,7 @@ simfinity.addNoEndpointType(AddressType);
 
 ### Asynchronous mutations
 
-In source after 3.24.0, `createSchema(null, null, null, { asyncMutations: { namespace, owner, context } })` adds typed siblings to generated mutations. Use the native auth plugin and rebuild current authority for the same actor, workspace and optional tenant. Execution stays in the accepting server. Transactions remain atomic.
+In source after 3.24.0, `createSchema(null, null, null, { asyncMutations: { namespace, ownerKey, context } })` adds typed siblings to generated mutations. The host derives a stable, opaque `ownerKey(context)` from authenticated server state. Simfinity stores the key verbatim and checks it on every poll. Never use credentials or client input as the key. At execution, `context(ownerKey)` loads fresh authority for that same owner. Install the native auth plugin. Execution stays in the accepting server. Transactions remain atomic.
 
 ```graphql
 mutation Start($key: ID!) {

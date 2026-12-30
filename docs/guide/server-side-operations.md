@@ -34,13 +34,8 @@ const schema = api.createSchema(null, null, null, {
   transaction: { types: [Serie] },
   asyncMutations: {
     namespace: 'catalog-v1',
-    owner: context => ({
-      tenantId: context.tenant.id,
-      actorId: context.user.id,
-      workspaceId: context.workspace.id,
-    }),
-    context: ({ tenantId, actorId, workspaceId }) =>
-      loadAuthorizedContext(tenantId, actorId, workspaceId),
+    ownerKey: context => context.principal.key,
+    context: key => loadAuthorizedContext(key),
     dispose: context => context.close(),
     maxActive: 8,
     onActiveChange: count => { active = count; },
@@ -49,7 +44,11 @@ const schema = api.createSchema(null, null, null, {
 });
 ```
 
-Here `loadAuthorizedContext` is the host's identity lookup. It must check live membership, grants and account status, return a fresh context for the same owner, and throw on denial. Derive each ID from authenticated server state. Include `tenantId` in partitioned deployments. It is optional for deployments without tenants. Use stable, nonempty strings up to 128 characters for each ID and namespace. Give incompatible applications or schemas separate namespaces. Never use credentials as IDs, keys or mutation arguments. Import the runtime at server startup outside request-local storage.
+The host defines who owns a receipt. In this example the host authenticates the caller and sets `context.principal.key`. A single account ID can work when it uniquely identifies the owner. If the same account acts in separate partitions, use a distinct stable key for each membership. Simfinity treats the key as opaque and requires no particular fields on the context. Keep keys unique within the namespace and never reassign one to a different owner. Give incompatible applications or schemas separate namespaces.
+
+Both `namespace` and the value returned by `ownerKey(context)` must be strings of at most 128 UTF-16 code units, nonempty after trimming, with no NUL or unpaired surrogate. Simfinity persists the owner key verbatim and compares it exactly, including case and whitespace. Derive it only from trusted server state. Never use a token, credential or client-supplied field. Keep credentials out of mutation arguments too.
+
+Both callbacks can be asynchronous. At submission and on every poll, `ownerKey(context)` must identify the currently authorized owner or throw. At execution, the host's `loadAuthorizedContext(key)` must check account status, membership and current grants, then return a fresh context or throw on denial. Simfinity verifies that `ownerKey` on that context returns the same key before running the mutation. Import the runtime at server startup outside request-local storage.
 
 Install the native [authorization plugin](./authorization) on each original schema. Grant the async root, the original mutation root, `RootQueryType.mutationJob`, `MutationJobHandle.jobId` and the allowed `MutationJob` and `MutationJobResult` fields. The submission checks the async root. Execution checks it again and checks the original root with the fresh identity. Transactions also check each entry as usual. Rules see the operation's own coerced arguments and a single synthetic operation selecting only `__typename` during execution. Rules that require a client result selection must explicitly support this case. Keep business authorization in the native grants and lifecycle. HTTP-only checks and additional wrappers around synchronous resolvers cannot enforce the execution policy.
 
@@ -72,8 +71,8 @@ Append `Async` to a generated add, update, delete, state action, set update or t
 
 The original arguments keep their types. The extra `idempotencyKey: ID` is optional. Generate a UUIDv4 with `crypto.randomUUID()` once per logical action and keep it until you receive the handle. If the HTTP response gets lost, resubmit the **same** operation and variables with that key. Omitting it creates an independent job every time. Explicit null and malformed keys fail with `INVALID_INPUT`.
 
-- A unique insert claims the key within the namespace, tenant, workspace and actor. Concurrent requests and retries return the same job ID while the receipt exists. The accepting server alone schedules the work. If the insert reply is lost, that server continues only after verifying its own pending receipt, including the execution ID. A retry that finds an existing receipt recovers the handle without scheduling it again.
-- Reusing a key for another source operation or different coerced input returns `IDEMPOTENCY_CONFLICT`. Input object order and response selections do not matter. List order and omitted versus null values do. Use stable plain-data scalar values. The store retains a derived identifier and request fingerprint. It never stores the key, inputs, credentials, documents or raw exceptions.
+- A unique insert claims the submission key within the namespace and owner key. Concurrent requests and retries return the same job ID while the receipt exists. The accepting server alone schedules the work. If the insert reply is lost, that server continues only after verifying its own pending receipt, including the execution ID. A retry that finds an existing receipt recovers the handle without scheduling it again.
+- Reusing a submission key for another source operation or different coerced input returns `IDEMPOTENCY_CONFLICT`. Input object order and response selections do not matter. List order and omitted versus null values do. Use stable plain-data scalar values. The store retains the owner key, a derived identifier and a request fingerprint. It never stores the client's `idempotencyKey`, inputs, credentials, documents or raw exceptions.
 - A retry still requires current submission permission. Polling requires a current authenticated owner and field grants. An unknown ID or another owner's ID returns null. A new key after a timeout can duplicate the business operation. Reconcile before starting a new action.
 
 ### Read the outcome
@@ -100,7 +99,7 @@ Only the submitting process has the input. Restarting never resumes or replays i
 
 Use the optional positive integer `maxActive` to bound outstanding submissions per schema through context disposal. By default there is no limit. At capacity a new submission returns `MUTATION_CAPACITY_EXCEEDED`. Back off and use the same key. The optional `onActiveChange` receives the current count. For graceful shutdown, stop accepting requests, let in-flight requests finish, then wait for the count to reach zero before closing the database. The optional `dispose` releases each rebuilt context.
 
-`createdAt` and `finishedAt` are UTC ISO strings. The success timestamp is staged inside the transaction before commit. Keep terminal receipts for at least the supported retry window. Deleting a receipt ends deduplication for its key. Do not expire pending or running receipts automatically. Restrict storage access since receipts include owner and candidate record IDs.
+`createdAt` and `finishedAt` are UTC ISO strings. The success timestamp is staged inside the transaction before commit. Keep terminal receipts for at least the supported retry window. Deleting a receipt ends deduplication for its submission key. Do not expire pending or running receipts automatically. Restrict storage access since receipts include owner keys and candidate record IDs.
 
 MongoDB requires a replica set and one registered connection. Reserve `__simfinity_mutation_jobs` and precreate the collection if the service cannot create it. PostgreSQL requires the option on the first schema build. Apply the generated job table with the usual initialization or migration before serving, and include `mutationJobs: true` when exporting its DDL from registrations. The same operation still uses the existing transaction retries, hooks and best-effort subscriptions.
 

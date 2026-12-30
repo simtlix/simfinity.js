@@ -18,7 +18,7 @@ const validId = id => typeof id === 'string' && id.length <= 128 && id.trim() !=
 const resource = new AsyncResource('SimfinityMutation');
 const statuses = ['PENDING', 'RUNNING', 'SUCCEEDED', 'FAILED', 'UNKNOWN'];
 const optionalCallbacks = ['dispose', 'onActiveChange', 'onError'];
-const keys = ['namespace', 'owner', 'context', 'maxActive', ...optionalCallbacks];
+const keys = ['namespace', 'ownerKey', 'context', 'maxActive', ...optionalCallbacks];
 
 export const readAsyncOptions = option => {
   if (option === undefined) return null;
@@ -26,22 +26,21 @@ export const readAsyncOptions = option => {
     || Reflect.ownKeys(option).some(key => !keys.includes(key))
     || optionalCallbacks.some(key => option[key] !== undefined && typeof option[key] !== 'function')
     || (option.maxActive !== undefined && (!Number.isSafeInteger(option.maxActive) || option.maxActive < 1))
-    || !validId(option.namespace) || typeof option.owner !== 'function' || typeof option.context !== 'function') {
-    throw invalid('expected namespace, owner, context, optional callbacks and a positive maxActive');
+    || !validId(option.namespace) || typeof option.ownerKey !== 'function' || typeof option.context !== 'function') {
+    throw invalid('expected namespace, ownerKey, context, optional callbacks and a positive maxActive');
   }
   return Object.fromEntries(keys.map(key => [key, option[key]]));
 };
 
-const identify = async (owner, context) => {
-  let identity;
-  try { identity = await owner(context); } catch { throw new ForbiddenError(); }
-  const { actorId, workspaceId, tenantId } = identity ?? {};
-  if (!validId(actorId) || !validId(workspaceId) || (tenantId !== undefined && !validId(tenantId))) throw new ForbiddenError();
-  return { actorId, workspaceId, ...(tenantId !== undefined && { tenantId }) };
+const identify = async (ownerKey, context) => {
+  let key;
+  try { key = await ownerKey(context); } catch { throw new ForbiddenError(); }
+  if (!validId(key)) throw new ForbiddenError();
+  return key;
 };
 
-const sameOwner = (a, b) => a.actorId === b.actorId && a.workspaceId === b.workspaceId && a.tenantId === b.tenantId;
-const matches = (found, key) => found && found.jobId === key.jobId && found.namespace === key.namespace && sameOwner(found, key);
+const matches = (found, key) => found && found.jobId === key.jobId
+  && found.namespace === key.namespace && found.ownerKey === key.ownerKey;
 const lookup = async (store, key, options) => {
   const found = await persist(options, { jobId: key.jobId, operation: 'mutationJob' }, () => store.get(key));
   return matches(found, key) ? found : null;
@@ -153,15 +152,15 @@ const summarize = (field, roots, value) => {
 
 // A failed attempt can stage success and then roll back. Only report a
 // failure that replaced this run's receipt, even after a lost commit reply.
-const run = async (store, options, pending, identity, execute, classifyThrown) => {
+const run = async (store, options, pending, execute, classifyThrown) => {
   const running = { ...pending, status: 'RUNNING' };
   let claimed = false;
   let context;
   try {
     claimed = await store.replace(running, 'PENDING');
     if (!claimed) return;
-    context = await options.context({ ...identity });
-    if (context == null || !sameOwner(await identify(options.owner, context), pending)) throw new ForbiddenError();
+    context = await options.context(pending.ownerKey);
+    if (context == null || await identify(options.ownerKey, context) !== pending.ownerKey) throw new ForbiddenError();
     const finish = async (session, result) => {
       const success = { ...running, status: 'SUCCEEDED', finishedAt: new Date().toISOString(), ...result };
       if (!await store.replace(success, 'RUNNING', session)) throw new Error('Job status changed');
@@ -216,14 +215,14 @@ export const addAsyncMutations = ({ query, mutation, adapter, models, options, h
   const writes = mutation.toConfig();
   if (Object.hasOwn(reads.fields, 'mutationJob')) throw invalid('mutationJob is reserved');
   reads.fields.mutationJob = {
-    description: 'Read a mutation receipt for the current owner and workspace.',
+    description: 'Read a mutation receipt for the current owner.',
     extensions: { simfinityMutationJob: true },
     type: job, args: { jobId: { type: new GraphQLNonNull(GraphQLID) } },
     async resolve(parent, { jobId }, context, info) {
       requireNativeAuth(info.schema);
-      const identity = await identify(options.owner, context);
+      const ownerKey = await identify(options.ownerKey, context);
       if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(jobId)) return null;
-      const key = { jobId, namespace: options.namespace, ...identity };
+      const key = { jobId, namespace: options.namespace, ownerKey };
       // A read can take a PENDING or RUNNING snapshot and complete after
       // the executor has committed and retired. Sample activity before I/O.
       const executing = active.get(jobId);
@@ -256,11 +255,11 @@ export const addAsyncMutations = ({ query, mutation, adapter, models, options, h
       type: handle, args: { ...config, idempotencyKey: { type: GraphQLID } }, extensions: { simfinityAsync: { source: field.name } },
       async resolve(parent, args, context, { schema }) {
         requireNativeAuth(schema);
-        const identity = await identify(options.owner, context);
+        const ownerKey = await identify(options.ownerKey, context);
         const total = transaction ? args.operations.length : 1;
         if (total === 0) throw new SimfinityError('Expected at least one operation', 'INVALID_INPUT', 400);
         const input = snapshotArguments(args, field.args);
-        const owner = { namespace: options.namespace, ...identity };
+        const owner = { namespace: options.namespace, ownerKey };
         const { jobId, requestHash } = submission(args.idempotencyKey, owner, field.name, input);
         const key = { jobId, ...owner };
         const pending = {
@@ -291,7 +290,7 @@ export const addAsyncMutations = ({ query, mutation, adapter, models, options, h
           const perform = execute.bind(null, schema, input, args.idempotencyKey);
           active.set(jobId, pending.runId);
           resource.runInAsyncScope(() => setImmediate(() => {
-            run(store, options, pending, identity, perform, classifyThrown)
+            run(store, options, pending, perform, classifyThrown)
               .catch(() => report(options, pending, 'persistence', receiptUnavailable))
               .finally(() => {
                 if (active.get(jobId) === pending.runId) active.delete(jobId);

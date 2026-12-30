@@ -6,7 +6,7 @@ import { createMongoAdapter } from '../../packages/mongodb/src/index.js';
 const uri = process.env.SIMFINITY_MONGODB_URI;
 const collection = '__simfinity_mutation_jobs';
 const pending = () => ({
-  jobId: randomUUID(), namespace: 'schedule', actorId: 'act', workspaceId: 'work',
+  jobId: randomUUID(), namespace: 'schedule', ownerKey: 'opaque',
   status: 'PENDING', runId: randomUUID(), operation: 'addbook', total: 1, committed: 0,
 });
 
@@ -45,8 +45,12 @@ describe.skipIf(!uri)('MongoDB mutation job persistence', () => {
     const job = pending();
     await store().create(job);
     const invalid = { extensions: { code: 'INVALID_RECORD_OPERATION' } };
-    await expect(store().get({ ...job, actorId: undefined })).rejects.toMatchObject(invalid);
-    await expect(store().get({ ...job, workspaceId: { $ne: null } })).rejects.toMatchObject(invalid);
+    for (const ownerKey of [undefined, null, '', { $ne: null }, '\ud800', '\udfff']) {
+      await expect(store().create({ ...pending(), ownerKey })).rejects.toMatchObject(invalid);
+      await expect(store().get({ ...job, ownerKey })).rejects.toMatchObject(invalid);
+      await expect(store().replace({ ...job, ownerKey, status: 'RUNNING' }, 'PENDING')).rejects.toMatchObject(invalid);
+    }
+    await expect(store().replace({ ...job, runId: undefined }, 'PENDING')).rejects.toMatchObject(invalid);
     await expect(store().replace({ ...job, status: 'RUNNING' }, undefined)).rejects.toMatchObject(invalid);
     expect(await store().get(job)).toEqual(job);
   });
@@ -62,7 +66,7 @@ describe.skipIf(!uri)('MongoDB mutation job persistence', () => {
     const job = pending();
     expect(await store().create(job)).toBe(true);
     expect(await store().create(job)).toBe(false);
-    for (const field of ['actorId', 'workspaceId', 'namespace', 'jobId']) {
+    for (const field of ['ownerKey', 'namespace', 'jobId']) {
       const wrong = { ...job, [field]: field === 'jobId' ? randomUUID() : job[field].toUpperCase() };
       expect(await store().get(wrong)).toBeNull();
       expect(await store().replace({ ...wrong, status: 'RUNNING' }, 'PENDING')).toBe(false);
@@ -79,7 +83,7 @@ describe.skipIf(!uri)('MongoDB mutation job persistence', () => {
     const jobs = store();
     const job = pending();
     const contenders = Array.from({ length: 12 }, (_, index) => ({
-      ...job, tenantId: 'north', runId: randomUUID(), requestHash: String(index),
+      ...job, runId: randomUUID(), requestHash: String(index),
     }));
     const created = await Promise.all(contenders.map(candidate => jobs.create(candidate)));
     expect(created.filter(Boolean)).toHaveLength(1);
@@ -92,27 +96,17 @@ describe.skipIf(!uri)('MongoDB mutation job persistence', () => {
     expect(await jobs.get(winner)).toEqual(running);
   });
 
-  test('requires the same tenant, including absence, for reads and transitions', async () => {
+  test('compares opaque owner keys exactly despite the collection collation', async () => {
     const jobs = store();
-    const job = pending();
-    const owned = { ...job, tenantId: 'north' };
-    await jobs.create(owned);
-    for (const other of [job, { ...job, tenantId: 'NORTH' }]) {
+    const job = { ...pending(), ownerKey: 'é:$.\'🔑 ' };
+    expect(await jobs.create(job)).toBe(true);
+    for (const ownerKey of [job.ownerKey.normalize('NFD'), job.ownerKey.trim(), job.ownerKey.replace('é', 'e')]) {
+      const other = { ...job, ownerKey };
       expect(await jobs.get(other)).toBeNull();
       expect(await jobs.replace({ ...other, status: 'RUNNING' }, 'PENDING')).toBe(false);
     }
-    expect(await jobs.get(owned)).toEqual(owned);
-    const unscoped = { ...job, jobId: randomUUID() };
-    await jobs.create(unscoped);
-    const other = { ...unscoped, tenantId: 'north' };
-    expect(await jobs.get(other)).toBeNull();
-    expect(await jobs.replace({ ...other, status: 'RUNNING' }, 'PENDING')).toBe(false);
-    expect(await jobs.get(unscoped)).toEqual(unscoped);
-    const invalid = { extensions: { code: 'INVALID_RECORD_OPERATION' } };
-    for (const tenantId of [null, '', { bad: true }]) {
-      await expect(jobs.get({ ...unscoped, tenantId })).rejects.toMatchObject(invalid);
-    }
-    await expect(jobs.replace({ ...unscoped, runId: undefined }, 'PENDING')).rejects.toMatchObject(invalid);
+    expect(await jobs.get(job)).toEqual(job);
+    expect(await jobs.replace({ ...job, status: 'RUNNING' }, 'PENDING')).toBe(true);
   });
 
   test('the terminal status and the business operation share one commit, including on rollback', async () => {

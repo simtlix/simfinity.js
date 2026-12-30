@@ -80,8 +80,8 @@ describe.each([['mongodb', mongo], ['postgres', postgres]])('receipt failures on
       const schema = runtime.createSchema(null, null, null, {
         asyncMutations: {
           namespace,
-          owner: () => ({ actorId: 'actor', workspaceId: 'workspace' }),
-          context: owner => owner,
+          ownerKey: ctx => ctx.grant,
+          context: grant => ({ grant }),
           onActiveChange: count => { active = count; },
           onError: summary => reports.push({ ...summary, failed }),
         },
@@ -90,7 +90,8 @@ describe.each([['mongodb', mongo], ['postgres', postgres]])('receipt failures on
       await model?.createCollection();
       await adapter.initialize();
       const key = randomUUID();
-      const call = source => graphql({ schema, source, contextValue: {} });
+      const grant = randomUUID();
+      const call = source => graphql({ schema, source, contextValue: { grant } });
       const submit = async () => {
         const response = await call(`mutation {
           additemAsync(idempotencyKey: "${key}", input: { title: "once" }) { jobId }

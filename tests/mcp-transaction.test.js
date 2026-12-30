@@ -1043,7 +1043,7 @@ describe('GraphQL-only job and set operations', () => {
     return api.createSchema(null, null, null, {
       transaction: { types: [Contact] },
       ...(enabled && {
-        asyncMutations: { namespace: 'test', owner: () => ({}), context: () => ({}) },
+        asyncMutations: { namespace: 'test', ownerKey: () => 'single', context: () => ({}) },
         updateMany: { Contact: { fields: ['note'], scope: () => ({}) } },
       }),
     });

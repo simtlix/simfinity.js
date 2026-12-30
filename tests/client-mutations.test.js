@@ -77,7 +77,7 @@ test.each(['extended', 'standard'])('keeps set writes and job handles out of inf
   runtime.connect(null, entity('Async'), 'task', 'tasks');
   const schema = runtime.createSchema(null, null, null, {
     transaction: { name: 'saveBooks', types: [Book] },
-    asyncMutations: { namespace: 'test', owner: () => ({}), context: () => ({}) },
+    asyncMutations: { namespace: 'test', ownerKey: () => 'single', context: () => ({}) },
     updateMany: { book: { fields: ['title'], scope: () => ({}) } },
   });
   auth.createAuthPlugin({}, { defaultPolicy: 'ALLOW' }).onSchemaChange({ schema });

@@ -4,24 +4,17 @@ const COLLECTION = '__simfinity_mutation_jobs';
 const standalone = { writeConcern: { w: 'majority' } };
 // A collection provisioned by the host can have a case-insensitive default.
 const collation = { locale: 'simple' };
-// Never let driver options such as ignoreUndefined drop an owner or state predicate.
+// ignoreUndefined can drop a predicate. BSON replaces lone surrogates with U+FFFD.
 const token = value => {
-  if (typeof value !== 'string' || !value) {
+  if (typeof value !== 'string' || !value || /[\uD800-\uDFFF]/u.test(value)) {
     throw new SimfinityError('Incomplete mutation job condition', 'INVALID_RECORD_OPERATION', 500);
   }
   return value;
 };
-const ownerKey = ({ jobId, namespace, actorId, workspaceId, tenantId }) => ({
-  _id: token(jobId), namespace: token(namespace), actorId: token(actorId), workspaceId: token(workspaceId),
-  ...(tenantId !== undefined && { tenantId: token(tenantId) }),
+const selector = ({ jobId, namespace, ownerKey }) => ({
+  _id: token(jobId), namespace: token(namespace), ownerKey: token(ownerKey),
 });
-// A deployment with no tenant may only read or change its own unpartitioned receipts.
-const selector = key => ({ ...ownerKey(key), ...(key.tenantId === undefined && { tenantId: { $exists: false } }) });
-const receipt = job => {
-  const value = { ...job, ...ownerKey(job), runId: token(job.runId) };
-  if (value.tenantId === undefined) delete value.tenantId;
-  return value;
-};
+const receipt = job => ({ ...job, ...selector(job), runId: token(job.runId) });
 
 export const mutationJobs = (models) => {
   const connection = models[0]?.db;

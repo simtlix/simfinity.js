@@ -76,8 +76,8 @@ const run = async () => {
     asyncMutations: {
       namespace,
       onActiveChange: count => { if (!count) drained(); },
-      owner: (ctx) => ({ actorId: ctx.id, workspaceId: 'workspace' }),
-      context: (owner) => ({ id: owner.actorId }),
+      ownerKey: ctx => ctx.id,
+      context: id => ({ id }),
     },
   });
   auth.createAuthPlugin({}, { defaultPolicy: 'ALLOW' }).onSchemaChange({ schema });

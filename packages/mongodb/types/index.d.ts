@@ -43,7 +43,6 @@ export type {
   AsyncMutationOptions,
   UpdateManyOptions,
   UpdateManyResult,
-  MutationJobOwner,
   AfterCommitOptions,
   CommittedControllerCallbacks,
   AuthPluginOptions,

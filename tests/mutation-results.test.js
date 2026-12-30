@@ -5,7 +5,7 @@ import { createOptimisticMemoryAdapter } from './helpers/optimistic-memory-adapt
 
 const jobId = '69dfb385-07a7-4433-b840-24253151f26b';
 const result = { operationIndex: 0, operation: 'additem', typeName: 'Item', id: '2001' };
-const viewer = { actorId: 'writer', workspaceId: 'workspace', team: 'sales', list: true, readId: true };
+const viewer = { subject: 'writer', team: 'sales', list: true, readId: true };
 const poll = (schema, contextValue = viewer, fields = 'operationIndex operation id') => graphql({
   schema, contextValue, source: `{ mutationJob(jobId:"${jobId}") { results { ${fields} } } }`,
 });
@@ -39,8 +39,8 @@ const fixture = ({ id = { type: GraphQLID }, plugin = true, entries = [result], 
   const schema = api.createSchema(includeQuery ? null : [Other], includeMutation ? null : [Other], null, {
     asyncMutations: {
       namespace: 'catalog',
-      owner: ({ actorId, workspaceId }) => ({ actorId, workspaceId }),
-      context: owner => owner,
+      ownerKey: ctx => ctx.subject,
+      context: subject => ({ subject }),
     },
   });
   if (plugin) auth.createAuthPlugin({

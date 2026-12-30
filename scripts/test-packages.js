@@ -2404,12 +2404,14 @@ type Equals<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B
 const sameOptions: Equals<CreateSchemaOptions, CoreOptions> = true;
 const exactOptions: Equals<CreateSchemaOptions, { asyncMutations?: AsyncMutationOptions; updateMany?: Record<string, UpdateManyOptions>; entityChanges?: boolean | 'typed'; includedCustomQueries?: string[] | null; transaction?: { name?: string; types: GraphQLObjectType[] } | null }> = true;
 api.createSchema(null, null, null, { asyncMutations: {
-  namespace: 'catalog', owner: ctx => ({ actorId: ctx.actor, workspaceId: ctx.workspace, tenantId: ctx.tenant }),
-  context: owner => ({ actor: owner.actorId, workspace: owner.workspaceId, tenant: owner.tenantId }),
+  namespace: 'catalog', ownerKey: async ctx => ctx.subject as string,
+  context: key => ({ subject: key.toString() }),
   maxActive: 8, onActiveChange: count => void count.toFixed(), onError: ({ errorCode }) => void errorCode.toLowerCase(),
 } });
-// @ts-expect-error An actor without a workspace cannot own a job.
-api.createSchema(null, null, null, { asyncMutations: { namespace: 'catalog', owner: () => ({ actorId: 'a' }), context: () => ({}) } });
+const keyType: Equals<Parameters<AsyncMutationOptions['context']>, [string]> = true;
+const receiptType: Equals<import('@simtlix/simfinity-core').MutationJobKey, { namespace: string; jobId: string; ownerKey: string }> = true;
+// @ts-expect-error A structured application identity is not an opaque string.
+api.createSchema(null, null, null, { asyncMutations: { namespace: 'catalog', ownerKey: () => ({ id: 'a' }), context: () => ({}) } });
 api.createSchema(null, null, null, { updateMany: {
   Item: { fields: ['description'], scope: ({ context }) => ({ conditions: [{ field: 'workspace', value: context.workspace }] }) },
 } });

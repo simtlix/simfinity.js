@@ -20,7 +20,6 @@ export type {
   AsyncMutationOptions,
   UpdateManyOptions,
   UpdateManyResult,
-  MutationJobOwner,
   CommittedControllerCallbacks,
   AuthPluginOptions,
   AuthRule,
@@ -408,7 +407,7 @@ export interface SQLPlugin<
   /**
    * Optional native async mutations. Honor plan.mutationJobs in describeSchema.
    * Create inserts once and returns one row on success or no rows on a duplicate ID.
-   * Get matches the full owner key, including tenant presence, and returns one job column or no rows.
+   * Get matches jobId, namespace and ownerKey exactly and returns one job column or no rows.
    * Replace matches the full key, run ID and expected status and returns one row on success.
    */
   compileMutationJob?(description: Description, operation:

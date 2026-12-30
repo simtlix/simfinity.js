@@ -27,10 +27,11 @@ test.each([
   const { runtime, Book } = fixture(build());
   const schema = runtime.createSchema(null, null, null, {
     transaction: { name: 'saveBooks', types: [Book] },
-    asyncMutations: { namespace: 'test', owner: () => ({}), context: () => ({}) },
+    asyncMutations: { namespace: 'test', ownerKey: () => 'single', context: () => ({}) },
     updateMany: { Book: { fields: ['title'], scope: () => ({}) } },
   });
   const descriptor = buildClientDescriptor(schema);
+  expect(JSON.stringify(descriptor)).not.toMatch(/ownerKey|workspace|actorId|tenantId/);
   const { query, mutation } = descriptor.operations;
   expect(query.mutationJob).toMatchObject({ operation: 'mutationJob', type: null, returns: 'MutationJob', description: expect.any(String) });
   expect(mutation.updateManybook).toMatchObject({

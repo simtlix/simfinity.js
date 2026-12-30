@@ -6,10 +6,11 @@ import { auth, createRuntime, SimfinityError } from '@simtlix/simfinity-core';
 import { submission } from '../packages/core/src/mutation-submission.js';
 import { createOptimisticMemoryAdapter } from './helpers/optimistic-memory-adapter.js';
 
-const owner = ({ actorId, workspaceId }) => ({ actorId, workspaceId });
-const actor = { actorId: 'a', workspaceId: 'w', token: 'secret' };
+const ownerKey = context => context.subject;
+const restore = subject => ({ subject });
+const actor = { subject: 'account:α', token: 'secret' };
 const add = 'mutation { additemAsync(input:{title:"private"}) {jobId} }';
-const fixture = ({ plugin = true, context = owner, permissions = {}, hooks, middleware, dispose, enabled = true, settings = {} } = {}) => {
+const fixture = ({ plugin = true, context = restore, permissions = {}, hooks, middleware, dispose, enabled = true, settings = {} } = {}) => {
   const adapter = createOptimisticMemoryAdapter();
   const jobs = new Map();
   const store = {
@@ -35,7 +36,7 @@ const fixture = ({ plugin = true, context = owner, permissions = {}, hooks, midd
   const Item = new GraphQLObjectType({ name: 'Item', fields: { id: { type: GraphQLID }, title: { type: GraphQLString } } });
   api.connect(null, Item, 'item', 'items', hooks);
   const options = { transaction: { types: [Item] } };
-  if (enabled) options.asyncMutations = { namespace: 'unit', owner, context, dispose, ...settings };
+  if (enabled) options.asyncMutations = { namespace: 'unit', ownerKey, context, dispose, ...settings };
   const schema = api.createSchema(null, null, null, options);
   if (plugin) auth.createAuthPlugin(permissions, { defaultPolicy: 'ALLOW' }).onSchemaChange({ schema });
   const call = (source, contextValue = actor) => graphql({ schema, source, contextValue });
@@ -54,24 +55,53 @@ it('keeps the schema opt-in and requires native grants and a trusted owner', asy
     expect((await call(add)).errors[0].extensions.code).toBe('FORBIDDEN');
     expect(jobs.size).toBe(0);
   }
-  expect((await fixture().call(add, { actorId: { op: true }, workspaceId: 'w' })).errors).toBeDefined();
+  for (const settings of [{ ownerKey: undefined }, { ownerKey: 'static' }, { owner: () => ({}) }]) {
+    expect(() => fixture({ settings })).toThrow(/ownerKey/);
+  }
+});
+
+it.each([null, undefined, false, 0, {}, '', '  ', 'x'.repeat(129), '\ud800', 'key\0value'])(
+  'rejects invalid owner key %j before storage on submit and poll', async subject => {
+    const { call, store, jobs } = fixture();
+    const get = vi.spyOn(store, 'get');
+    for (const source of [add, `{mutationJob(jobId:"${randomUUID()}"){status}}`]) {
+      expect((await call(source, { subject })).errors[0].extensions.code).toBe('FORBIDDEN');
+    }
+    expect(jobs.size).toBe(0);
+    expect(get).not.toHaveBeenCalled();
+  },
+);
+
+it('passes only the exact opaque key to the host and revalidates the fresh context', async () => {
+  const subject = ' ' + '📖'.repeat(63) + ' ';
+  const resolve = vi.fn(async ctx => ctx.subject);
+  const context = vi.fn(async key => ({ subject: key, fresh: true }));
+  const { call, jobs, schema } = fixture({ settings: { ownerKey: resolve, context } });
+  const request = { subject, token: 'secret', extra: 'private' };
+  const { jobId } = (await call(add, request)).data.additemAsync;
+  await vi.waitFor(() => expect(jobs.get(jobId).status).toBe('SUCCEEDED'));
+  expect(context.mock.calls).toEqual([[subject]]);
+  expect(resolve.mock.calls).toEqual([[request], [{ subject, fresh: true }]]);
+  expect(jobs.get(jobId)).toMatchObject({ ownerKey: subject, namespace: 'unit' });
+  expect(JSON.stringify(jobs.get(jobId))).not.toMatch(/secret|private|actorId|workspaceId|tenantId/);
+  expect(schema.getType('MutationJob').getFields().ownerKey).toBeUndefined();
+  expect(schema.getMutationType().getFields().additemAsync.args.map(a => a.name)).toEqual(['input', 'idempotencyKey']);
 });
 
 it('returns before execution, uses fresh authority, and isolates receipt reads and contents', async () => {
   let resume;
   const pending = new Promise(resolve => { resume = resolve; });
   const hook = vi.fn();
-  const { call, jobs, read, store } = fixture({ context: async identity => { await pending; return identity; },
+  const { call, jobs, read, store } = fixture({ context: async identity => { await pending; return restore(identity); },
     hooks: { onSaved: hook } });
   const { jobId } = (await call(add)).data.additemAsync;
   expect(hook).not.toHaveBeenCalled();
   expect(jobs.get(jobId).status).toBe('PENDING');
   await vi.waitFor(async () => expect((await read(jobId)).status).toBe('RUNNING'));
-  expect(await read(jobId, { ...actor, actorId: 'b' })).toBeNull();
-  expect(await read(jobId, { ...actor, workspaceId: 'z' })).toBeNull();
+  expect(await read(jobId, { ...actor, subject: 'b' })).toBeNull();
   resume();
   await vi.waitFor(async () => expect(await read(jobId)).toMatchObject({ status: 'SUCCEEDED', committed: 1, total: 1 }));
-  expect(hook.mock.calls[0][3]).toEqual(owner(actor));
+  expect(hook.mock.calls[0][3]).toEqual(restore(actor.subject));
   expect(store.replace.mock.calls.at(-1)[2]).toMatchObject({ memory: true });
   expect(JSON.stringify([...jobs.values()])).not.toMatch(/secret|private/);
 });
@@ -79,7 +109,7 @@ it('returns before execution, uses fresh authority, and isolates receipt reads a
 it.each(['additem', 'additemAsync', 'identity'])('rechecks %s before executing', async key => {
   const { call, read, adapter } = fixture({
     permissions: { Mutation: { [key]: (p, args, ctx) => !ctx.revoked } },
-    context: identity => ({ ...identity, revoked: true, ...(key === 'identity' && { actorId: 'b' }) }),
+    context: subject => ({ subject: key === 'identity' ? 'b' : subject, revoked: true }),
   });
   const { jobId } = (await call(add)).data.additemAsync;
   await vi.waitFor(async () => expect(await read(jobId)).toMatchObject({ status: 'FAILED', committed: 0, errorCode: 'FORBIDDEN' }));
@@ -137,11 +167,10 @@ it('preserves uncertainty when a terminal receipt cannot be persisted', async ()
   expect(onError.mock.calls).toEqual([[{ jobId, operation: 'additem', phase: 'persistence', errorCode: 'MUTATION_RECEIPT_UNAVAILABLE' }]]);
 });
 
-it('rejects lossy workspace identifiers and releases temporary execution contexts', async () => {
-  expect((await fixture().call(add, { ...actor, workspaceId: '\ud800' })).errors).toBeDefined();
+it('releases temporary execution contexts', async () => {
   const dispose = vi.fn();
   await fixture({ dispose }).call(add);
-  await vi.waitFor(() => expect(dispose).toHaveBeenCalledWith(owner(actor)));
+  await vi.waitFor(() => expect(dispose).toHaveBeenCalledWith(restore(actor.subject)));
 });
 
 it('applies the same installed checks as synchronous execution in reverse plugin order', async () => {
@@ -161,7 +190,7 @@ it('does not transport request-local state into the new execution', async () => 
   const local = new AsyncLocalStorage();
   const seen = [];
   const { call } = local.run('build', () => fixture({ context: identity => {
-    seen.push(local.getStore()); return identity;
+    seen.push(local.getStore()); return restore(identity);
   } }));
   await local.run('submit', () => call(add));
   await vi.waitFor(() => expect(seen).toEqual([undefined]));
@@ -182,7 +211,7 @@ it.each(['PENDING', 'RUNNING'])('does not misclassify a %s receipt read across c
   const wait = new Promise(resolve => { release = resolve; });
   const done = new Promise(resolve => { disposed = resolve; });
   const { call, store, read, jobs } = fixture({
-    context: async identity => { await wait; return identity; }, dispose: () => disposed(),
+    context: async identity => { await wait; return restore(identity); }, dispose: () => disposed(),
   });
   const { jobId } = (await call(add)).data.additemAsync;
   if (status === 'RUNNING') await vi.waitFor(() => expect(jobs.get(jobId).status).toBe('RUNNING'));
@@ -231,7 +260,7 @@ it('a delayed pending job is still pending to an observer and the poll cannot ca
   const other = fixture();
   other.store.get = store.get;
   const jobId = randomUUID();
-  jobs.set(jobId, { jobId, namespace: 'unit', runId: randomUUID(), ...owner(actor),
+  jobs.set(jobId, { jobId, namespace: 'unit', runId: randomUUID(), ownerKey: ownerKey(actor),
     status: 'PENDING', operation: 'additem', committed: 0, total: 1 });
   expect(await other.read(jobId)).toMatchObject({ status: 'PENDING', committed: 0 });
   expect(await read(jobId)).toMatchObject({ status: 'PENDING' });
@@ -259,9 +288,8 @@ const retry = (key, title = 'text') => `mutation { additemAsync(input:{title:"${
 
 it('atomically deduplicates equal submissions, distinguishes owners and rejects a changed operation or input', async () => {
   const key = randomUUID();
-  const tenantOwner = ctx => ({ ...owner(ctx), tenantId: ctx.tenantId });
-  const f = fixture({ settings: { owner: tenantOwner, context: tenantOwner } });
-  const first = { ...actor, tenantId: 'north' };
+  const f = fixture();
+  const first = { ...actor, subject: 'Nórth' };
   const attempts = await Promise.all(Array.from({ length: 12 }, () => f.call(retry(key), first)));
   expect(attempts[0].errors).toBeUndefined();
   const ids = new Set(attempts.map(result => result.data.additemAsync.jobId));
@@ -274,11 +302,16 @@ it('atomically deduplicates equal submissions, distinguishes owners and rejects 
     expect(result.errors[0].extensions.code).toBe('IDEMPOTENCY_CONFLICT');
     expect(JSON.stringify(result)).not.toContain('different');
   }
-  for (const ctx of [{ ...first, actorId: 'b' }, { ...first, tenantId: 'south' }, { ...first, workspaceId: 'other' }]) {
+  for (const subject of ['nórth', 'Nórth ', 'No\u0301rth']) {
+    const ctx = { subject };
     expect(await f.read(id, ctx)).toBeNull();
     const next = await f.call(retry(key), ctx);
     expect(next.data.additemAsync.jobId).not.toBe(id);
   }
+  const other = fixture({ settings: { namespace: 'other' } });
+  other.store.get = f.store.get;
+  expect(await other.read(id, first)).toBeNull();
+  expect((await other.call(retry(key), first)).data.additemAsync.jobId).not.toBe(id);
   expect(await f.read(id, actor)).toBeNull();
   const content = JSON.stringify([...f.jobs.values()]);
   expect(content).not.toContain(key);
@@ -311,15 +344,25 @@ it('counts a missing delete as zero and keeps a bounded receipt of actual top-le
   expect(f.jobs.get(tx.jobId).results).toEqual([{ operationIndex: 0, operation: 'additem', id: '1000', typeName: 'Item' }]);
 });
 
-it('requires native auth even to poll an unknown receipt and checks the freshly rebuilt tenant', async () => {
+it('requires native auth even to poll an unknown receipt and denies a missing owner on reconstruction', async () => {
   const poll = `{mutationJob(jobId:"${randomUUID()}"){status}}`;
   expect((await fixture({ plugin: false }).call(poll)).errors[0].extensions.code).toBe('FORBIDDEN');
-  const f = fixture({ settings: { owner: ctx => ({ ...owner(ctx), tenantId: ctx.tenantId }),
-    context: identity => ({ ...identity, tenantId: 'replacement' }) } });
-  const ctx = { ...actor, tenantId: 'original' };
-  const { jobId } = (await f.call(add, ctx)).data.additemAsync;
-  await vi.waitFor(async () => expect(await f.read(jobId, ctx)).toMatchObject({ status: 'FAILED', errorCode: 'FORBIDDEN' }));
+  const f = fixture({ context: () => null });
+  const { jobId } = (await f.call(add)).data.additemAsync;
+  await vi.waitFor(async () => expect(await f.read(jobId)).toMatchObject({ status: 'FAILED', errorCode: 'FORBIDDEN' }));
   expect(f.adapter.stored('Item', '1000')).toBeNull();
+});
+
+it('rechecks polling permission and refuses an unscoped adapter result', async () => {
+  const f = fixture({ permissions: { RootQueryType: { mutationJob: (_, args, ctx) => !ctx.revoked } } });
+  const { jobId } = (await f.call(add)).data.additemAsync;
+  await vi.waitFor(async () => expect((await f.read(jobId)).status).toBe('SUCCEEDED'));
+  f.store.get = vi.fn(async () => f.jobs.get(jobId));
+  const denied = await f.call(`{mutationJob(jobId:"${jobId}"){status}}`, { ...actor, revoked: true });
+  expect(denied.errors[0].extensions.code).toBe('FORBIDDEN');
+  expect(f.store.get).not.toHaveBeenCalled();
+  expect(await f.read(jobId, { subject: 'another' })).toBeNull();
+  expect(await f.read(jobId)).toMatchObject({ status: 'SUCCEEDED' });
 });
 
 it('isolates a shared variable when a later synchronous root mutates its input in place', async () => {
@@ -349,7 +392,7 @@ it.each(['create', 'get'])('sanitizes %s receipt failures before GraphQL and hos
 });
 
 it('does not expose exceptions while deriving the receipt owner', async () => {
-  const f = fixture({ settings: { owner() { throw new Error('private credentials'); } } });
+  const f = fixture({ settings: { ownerKey() { throw new Error('private credentials'); } } });
   const result = await f.call(add);
   expect(result.errors[0].extensions.code).toBe('FORBIDDEN');
   expect(JSON.stringify(result)).not.toContain('private');
@@ -416,7 +459,7 @@ it('normalizes UUID case without changing the submission or repeating the write'
 
 it('preserves scalar types and list order but ignores nested object key order in request fingerprints', () => {
   const key = randomUUID();
-  const hash = input => submission(key, { ...owner(actor), namespace: 'unit' }, 'additem', { input }).requestHash;
+  const hash = input => submission(key, { ownerKey: ownerKey(actor), namespace: 'unit' }, 'additem', { input }).requestHash;
   expect(hash({ data: { a: 1, b: 2 } })).toBe(hash({ data: { b: 2, a: 1 } }));
   const date = new Date(0);
   const inputs = [1, '1', 1n, date, date.toISOString(), {}, { field: null }, [1, 2], [2, 1], 0, -0];
@@ -424,7 +467,7 @@ it('preserves scalar types and list order but ignores nested object key order in
 });
 
 it.each([
-  'jobId', 'runId', 'namespace', 'actorId', 'workspaceId', 'tenantId', 'operation', 'requestHash', 'status', 'read failure',
+  'jobId', 'runId', 'namespace', 'ownerKey', 'operation', 'requestHash', 'status', 'read failure',
 ])('refuses an unverified insert after %s mismatch or failure', async mismatch => {
   const onError = vi.fn();
   const f = fixture({ settings: { onError } });

@@ -8,7 +8,7 @@ import { createPostgres } from '@simtlix/simfinity-postgres';
 
 const mongo = process.env.SIMFINITY_MONGODB_URI;
 const postgres = process.env.SIMFINITY_POSTGRES_URI;
-const writer = { id: 'writer', workspace: 'north', tenant: 'one' };
+const writer = { id: 'writer', workspace: 'north', tenant: 'one', grant: randomUUID() };
 const eq = (field, value) => ({ conditions: [{ field, value }] });
 const where = { OR: [
   eq('kind', 'company'),
@@ -163,8 +163,8 @@ for (const engine of ['mongodb', 'postgres']) {
         entityChanges: 'typed',
         asyncMutations: {
           namespace,
-          owner: ctx => ({ actorId: ctx.id, workspaceId: ctx.workspace }),
-          context: identity => ({ ...writer, id: identity.actorId, workspace: identity.workspaceId, deny: revoked }),
+          ownerKey: ctx => ctx.grant,
+          context: grant => grant === writer.grant ? { ...writer, deny: revoked } : null,
         },
         updateMany: {
           Note: { fields: ['text'], scope: ({ context }) => eq('workspace', context.workspace) },

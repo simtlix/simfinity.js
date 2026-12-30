@@ -8,9 +8,9 @@ export const MUTATION_JOBS_TABLE = '__simfinity_mutation_jobs';
 export const compileMutationJob = (database, operation) => {
   const table = qualified(database.schema, MUTATION_JOBS_TABLE);
   const { kind, job, expectedStatus } = operation;
-  const { jobId, namespace, actorId, workspaceId, tenantId } = kind === 'get' ? operation.key : job;
+  const { jobId, namespace, ownerKey } = kind === 'get' ? operation.key : job;
   const key = {
-    jobId, namespace, actorId, workspaceId, ...(tenantId !== undefined && { tenantId }),
+    jobId, namespace, ownerKey,
     ...(kind !== 'get' && { runId: job.runId }), ...(kind === 'replace' && { status: expectedStatus }),
   };
   // JSON.stringify omits undefined properties, which would broaden a containment test.
@@ -21,8 +21,7 @@ export const compileMutationJob = (database, operation) => {
     text: `INSERT INTO ${table} (id, job) VALUES ($1::uuid, $2::jsonb) ON CONFLICT (id) DO NOTHING RETURNING 1`,
     values: [job.jobId, JSON.stringify(job)],
   };
-  // Containment alone lets an unpartitioned key match a tenant-owned job.
-  const condition = 'id = $1::uuid AND job @> $2::jsonb AND (job ? \'tenantId\') = ($2::jsonb ? \'tenantId\')';
+  const condition = 'id = $1::uuid AND job @> $2::jsonb';
   if (kind === 'get') return {
     text: `SELECT job FROM ${table} WHERE ${condition}`,
     values: [jobId, JSON.stringify(key)],
