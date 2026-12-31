@@ -222,8 +222,15 @@ export const createSQLAdapter = (sourcePlugin) => {
         adapter.mutationJobs = (list) => {
           adapter.assertTransactionModels(list);
           return {
-            create: safe(async (job) => (await executeJob({ kind: 'create', job })).rows.length === 1),
+            create: safe(async (job, session) => (await executeJob({ kind: 'create', job }, session)).rows.length === 1),
             get: safe(async (key) => (await executeJob({ kind: 'get', key })).rows[0]?.job ?? null),
+            ...(plugin.compileMutationJob.supportsClaims === true && {
+              getMany: safe(async keys => (await executeJob({ kind: 'getMany', keys })).rows.map(row => row.job)),
+              claim: safe(async (scope, leaseMs, status) => {
+                const { rows } = await executeJob({ kind: 'claim', scope, leaseMs, status });
+                return rows[0]?.job ?? null;
+              }),
+            }),
             replace: safe(async (job, expectedStatus, session) => {
               const { rows } = await executeJob({ kind: 'replace', job, expectedStatus }, session);
               return rows.length === 1;
