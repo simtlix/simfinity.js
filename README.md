@@ -2914,7 +2914,7 @@ mutation Import($key: ID!) {
 
 Each row and its nested changes commit or roll back together. Poll `processed`, `committed` and `results { operationIndex committed errorCode id }`. Protected schemas also expose the committed `version`. Mixed results produce `PARTIAL`. Omitting the argument preserves atomicity. See [authorization and recovery](docs/guide/server-side-operations.md#commit-independent-operations).
 
-For independent rows that can run concurrently, configure `asyncMutations.distributed: { revision, key }` as well. Each participating server calls `const stop = api.startMutationWorker(schema)` after initialization and authorization. The database stores the encrypted request and arbitrates each operation. Progress can contain gaps. Use the original operation index and await `stop()` at shutdown. See [distributed execution, key management and lease sizing](docs/guide/server-side-operations.md#run-independent-operations-across-servers).
+For independent rows that can run concurrently, configure `asyncMutations.distributed: { revision, key }` as well. Each participating server calls `const stop = api.startMutationWorker(schema)` after initialization and authorization for each supported schema variant. The worker can defer a row after a rolled-back write conflict or an unavailable context lookup. It checks live authority on every attempt. The database stores the encrypted request and arbitrates each operation. Progress can contain gaps. Use the original operation index and await `stop()` at shutdown. See [distributed execution, key management and lease sizing](docs/guide/server-side-operations.md#run-independent-operations-across-servers).
 
 ### Scoped set updates
 

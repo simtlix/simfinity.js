@@ -106,6 +106,19 @@ describe.each([['mongodb', mongo], ['postgres', postgres]])('distributed mutatio
       result(index, done.items.find(item => item.title === title).id)));
   }), 40000);
 
+  it.skipIf(!uri)('recovers the entire batch after a one-second authority lookup outage', () => cluster(engine, async start => {
+    const host = await start();
+    const worker = await start('outage');
+    const titles = Array.from({ length: 100 }, (_, i) => 'entry-' + i);
+    const job = await host.submit(titles);
+    await worker.work();
+    await expect.poll(async () => (await host.read(job)).mutationJob, { interval: 250, timeout: 25000 })
+      .toMatchObject({ status: 'SUCCEEDED', processed: titles.length, committed: titles.length });
+    const { items } = await host.read(job);
+    expect((await worker.stop()).commits.sort()).toEqual(titles.sort());
+    expect(items.map(item => item.title).sort()).toEqual(titles);
+  }), 40000);
+
   it.skipIf(!uri)('keeps workers with different GraphQL schemas isolated even with the same revision and key', () => cluster(engine, async start => {
     const original = await start();
     const modified = await start('modified');

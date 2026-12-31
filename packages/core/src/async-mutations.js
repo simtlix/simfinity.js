@@ -170,7 +170,7 @@ const advance = (job, outcome) => {
   return { ...job, results, committed, status, finishedAt: new Date().toISOString() };
 };
 
-const run = async (store, options, pending, execute, classifyThrown, operations) => {
+const run = async (store, options, pending, execute, classifyThrown, operations, defer) => {
   // A distributed child arrives already claimed. Its exact lease token
   // must survive until the conditional success or failure replacement.
   let claimed = !!pending.parentId;
@@ -198,7 +198,16 @@ const run = async (store, options, pending, execute, classifyThrown, operations)
       job = success;
     } catch (error) {
       const indexed = error instanceof AsyncOperationFailure;
-      const errorCode = publicCode(indexed ? error.cause : error, store, classifyThrown);
+      const cause = indexed ? error.cause : error;
+      const errorCode = publicCode(cause, store, classifyThrown);
+      // Only a distributed worker has a durable request. An unavailable context
+      // precedes all writes. The adapters report contention after rollback.
+      // Explicit refusals, application failures and ambiguous commits stay out.
+      if (defer) {
+        const unavailable = context === undefined && errorCode === 'MUTATION_FAILED';
+        const conflict = errorCode === 'TRANSACTION_RETRY_EXCEEDED' && cause instanceof SimfinityError;
+        if ((unavailable || conflict) && await defer(unavailable)) return;
+      }
       const operationIndex = step?.operationIndex ?? (indexed ? error.operationIndex : undefined);
       const failure = step && claimed ? advance(job, { ...step, committed: false, id: null, errorCode })
         : { ...job, status: 'FAILED', errorCode, finishedAt: new Date().toISOString() };
@@ -327,7 +336,7 @@ export const addAsyncMutations = ({
     };
     if (transaction && distributed) {
       startWorker = schema => {
-        const start = distributed.bind(schema, async (row, { input, steps, idempotencyKey }) => {
+        const start = distributed.bind(schema, async (row, { input, steps, idempotencyKey }, defer) => {
           const step = steps[row.operationIndex];
           const perform = (context, finish) => {
             requireNativeAuth(schema);
@@ -336,7 +345,7 @@ export const addAsyncMutations = ({
             return execute(schema, restored, idempotencyKey, context, finish, step);
           };
           activity(1, row);
-          try { await run(store, options, row, perform, classifyThrown, [step]); }
+          try { await run(store, options, row, perform, classifyThrown, [step], defer); }
           finally { activity(-1, row); }
         });
         return (...args) => resource.runInAsyncScope(start, undefined, ...args);

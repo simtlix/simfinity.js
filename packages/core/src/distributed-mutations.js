@@ -62,7 +62,7 @@ const unavailable = () => { throw new Error('Inconsistent distributed receipt');
 // projection of the committed rows. There is no shared counter or finalizer to lose.
 export const distributedMutations = ({ store, adapter, model, options, alert, capacity }) => {
   if (typeof store.claim !== 'function' || typeof store.getMany !== 'function') throw invalid('adapter lacks transactional claims');
-  const { key, revision } = options.distributed;
+  const { key, revision, variantRevision } = options.distributed;
   let scope;
   let running = false;
   let reserving = false;
@@ -93,7 +93,10 @@ export const distributedMutations = ({ store, adapter, model, options, alert, ca
       const row = byId.get(id);
       if (row?.parentId !== job.jobId || row.runId !== job.runId || row.operationIndex !== index
         || row.namespace !== job.namespace || row.ownerKey !== job.ownerKey) unavailable();
-      if (row.status === 'PENDING') continue;
+      if (row.status === 'PENDING') {
+        if (row.deferrals) started = true;
+        continue;
+      }
       started = true;
       if (row.status.startsWith('RUNNING:')) continue;
       const outcome = row.results?.[0];
@@ -109,8 +112,9 @@ export const distributedMutations = ({ store, adapter, model, options, alert, ca
   };
 
   const bind = (schema, execute) => {
+    // Two original schemas can print identically and enforce different grants.
     scope = createHmac('sha256', key).update(JSON.stringify([
-      'simfinity-distributed-v1', options.namespace, revision, printSchema(schema),
+      'simfinity-distributed-v1', options.namespace, revision, variantRevision, printSchema(schema),
     ])).digest('hex');
     const work = async leaseMs => {
       const token = 'RUNNING:' + randomUUID();
@@ -121,18 +125,34 @@ export const distributedMutations = ({ store, adapter, model, options, alert, ca
       try {
         row = await store.claim(scope, leaseMs, token);
         if (!row) return false;
+        const claimedAt = performance.now();
         const job = await store.get(keyOf(row, row.parentId));
         if (row.status !== token || row.workScope !== scope || job?.batchScope !== scope || job.runId !== row.runId
           || job.children[row.operationIndex] !== row.jobId || job.ownerKey !== row.ownerKey || job.namespace !== options.namespace
           || job.jobId !== row.parentId || row.operation !== job.operation) unavailable();
         const request = open(key, job);
+        const { readyAt, deferrals = 0 } = row;
+        let pause = false;
+        const defer = async unavailable => {
+          if (deferrals >= 10) return false;
+          // Anchor the delay to the store's lease clock, even on skewed hosts.
+          // Losing this CAS also ends our attempt. Only the new owner can settle.
+          const elapsed = Math.trunc(performance.now() - claimedAt);
+          const delay = Math.min(30000, 250 * 2 ** deferrals);
+          await store.replace({
+            ...row, status: 'PENDING', workScope: scope, deferrals: deferrals + 1,
+            readyAt: readyAt - leaseMs + elapsed + delay,
+          }, token);
+          pause = unavailable;
+          return true;
+        };
         // Terminal rows no longer qualify for polling. The current status
         // remains the fence until replacement inside the business transaction.
         delete row.readyAt;
         delete row.workScope;
         reserving = false;
-        await execute(row, request);
-        return true;
+        await execute(row, request, defer);
+        return !pause;
       } catch {
         alert(row);
         return false;

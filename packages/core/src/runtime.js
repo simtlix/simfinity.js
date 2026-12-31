@@ -640,7 +640,7 @@ const runtimeState = (adapter) => {
 
 // Each executable graph closes over its own registrations and generated inputs. Storage binding,
 // configuration, the transaction token and after-commit handling belong to the one runtime.
-const createSchemaEnvironment = (shared, prepared = null) => {
+const createSchemaEnvironment = (shared, prepared = null, variantRevision = null) => {
   const { adapter, supportedOperators, supportsReferenceEmptiness, supportsQuantifiers, supportsValuePath,
     supportsElementFrames, supportsEveryOperator, writeFeatures, stateValue, afterCommit, runtimeIdentity, runtimeToken } = shared;
   const typesDict = { types: {} };
@@ -4220,6 +4220,7 @@ const readSchemaOptions = (options, includedMutationTypes, includedCustomMutatio
   const transaction = readTransactionConfig(options.transaction, includedMutationTypes, includedCustomMutations);
   const asyncMutations = readAsyncOptions(options.asyncMutations);
   if (asyncMutations?.bestEffort && !transaction) throw invalidSchemaOptions('asyncMutations.bestEffort requires a transaction');
+  if (asyncMutations?.distributed) asyncMutations.distributed.variantRevision = variantRevision;
   return { includedCustomQueries, transaction, entityChanges, asyncMutations };
 };
 
@@ -5219,13 +5220,13 @@ const withSchemaVariants = (api, shared, outputBindings) => {
         controller: entry.controller, stateMachine: declarations.copy(entry.stateMachine, type => type),
       }));
       const endpoints = new Set(entries.filter(entry => entry.endpoint).map(entry => entry.gqltype.name));
-      family = createOriginalFamily(original, bindings, endpoints, extra => {
+      family = createOriginalFamily(original, bindings, endpoints, (extra, revision) => {
         const graph = declarations.fork();
         for (const fields of extra.values()) {
           for (const field of fields.values()) graph.capture(field.type);
         }
         const remap = graph.instantiate(extra);
-        const member = createSchemaEnvironment(shared, original);
+        const member = createSchemaEnvironment(shared, original, revision);
         for (const entry of entries) {
           member.installRegistration({ ...entry, gqltype: remap(entry.gqltype) });
         }

@@ -15,6 +15,7 @@ let stop;
 let barrier;
 let held;
 let release;
+let offlineUntil;
 
 // Let the other node run against a live, uncommitted write or stop this
 // process just before or after its physical commit. Pause only once on retry.
@@ -63,7 +64,13 @@ const run = async () => {
       bestEffort: true, namespace,
       distributed: { revision: 'v1', key: Buffer.alloc(32, 1) },
       ownerKey: context => context.id,
-      context: id => ({ id, allowed: id !== 'revoked' }),
+      context(id) {
+        if (variant === 'outage') {
+          offlineUntil ??= Date.now() + 1000;
+          if (Date.now() < offlineUntil) throw new Error('Identity service unavailable');
+        }
+        return { id, allowed: id !== 'revoked' };
+      },
       onError() {},
     },
   });

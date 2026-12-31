@@ -555,6 +555,8 @@ export interface MutationJob extends MutationJobKey {
   parentId?: string;
   workScope?: string;
   readyAt?: number;
+  /** Number of durable deferrals after an unavailable context or a rolled-back conflict. */
+  deferrals?: number;
   results?: Array<{
     operationIndex: number;
     operation: string;

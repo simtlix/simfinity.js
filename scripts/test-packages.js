@@ -1630,6 +1630,26 @@ const plugin: SQLPlugin<Configuration, Client, Description> = {
     async query(configuration, statement, client) { return { rows: [{ token: configuration.token, text: statement.text, active: client?.active }] }; },
   },
 };
+// A 3.25.1 compiler only handles these three operations. Unannotated plugins keep the same contextual type.
+type LocalJob = { kind: 'create' | 'get' | 'replace' };
+const localJobs = (description: Description, operation: LocalJob) => ({ text: description.dialect + operation.kind });
+const localPlugin: typeof plugin = { ...plugin, compileMutationJob: localJobs };
+const inferredPlugin: typeof plugin = {
+  ...plugin,
+  compileMutationJob(description, operation) { return localJobs(description, operation); },
+};
+const withClaims = { supportsClaims: true as const };
+const allJobs = (description: Description, operation: LocalJob | { kind: 'getMany' | 'claim' }) => ({ text: operation.kind });
+const distributedPlugin: typeof plugin = { ...plugin, compileMutationJob: Object.assign(allJobs, withClaims) };
+// @ts-expect-error An opt-in compiler must handle getMany and claim as well.
+const incompleteClaims: typeof plugin = { ...plugin, compileMutationJob: Object.assign(localJobs, withClaims) };
+// @ts-expect-error A plugin without a checked capability only accepts the original three operations.
+plugin.compileMutationJob?.(plugin.describeSchema(plan), { kind: 'getMany', keys: [] });
+if (plugin.compileMutationJob?.supportsClaims) {
+  plugin.compileMutationJob(plugin.describeSchema(plan), { kind: 'claim', scope: 'test', leaseMs: 5000, status: 'token' });
+  plugin.compileMutationJob(plugin.describeSchema(plan), { kind: 'getMany', keys: [] });
+}
+void [localPlugin, inferredPlugin, distributedPlugin, incompleteClaims];
 // Optional members of later releases; the 3.5.9-shaped plugin above keeps compiling without them.
 const batchPlugin: SQLPlugin<Configuration, Client, Description> = {
   ...plugin,

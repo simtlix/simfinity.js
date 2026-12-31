@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { GraphQLEnumType, GraphQLID, GraphQLObjectType, GraphQLScalarType, GraphQLString, graphql } from 'graphql';
 import { expect, it, vi } from 'vitest';
-import { auth, createRuntime } from '@simtlix/simfinity-core';
+import { auth, createRuntime, ForbiddenError } from '@simtlix/simfinity-core';
 import { createOptimisticMemoryAdapter } from './helpers/optimistic-memory-adapter.js';
 
 const key = randomBytes(32);
@@ -41,20 +41,21 @@ const shared = () => {
 
 const config = { pollMs: 15, leaseMs: 1000 };
 const options = { bestEffort: true, distributed };
-const node = ({ adapter }, { settings = options, field, permissions = {}, hooks, plugin = true } = {}) => {
-  const api = createRuntime(adapter);
+const node = ({ adapter }, { settings = options, field, permissions = {}, hooks, plugin = true, variant } = {}) => {
+  const api = createRuntime(adapter, variant === undefined ? {} : { schemaVariants: {} });
   const Item = new GraphQLObjectType({
     name: 'Item', fields: { id: { type: GraphQLID }, title: { type: GraphQLString }, ...field },
   });
   api.connect(null, Item, 'item', 'items', hooks);
   const errors = [];
-  const schema = api.createSchema(null, null, null, {
+  const base = api.createSchema(null, null, null, {
     transaction: { types: [Item] },
     asyncMutations: {
       namespace: 'batch', ownerKey: context => context.owner, context: owner => ({ owner }),
       onError: summary => errors.push(summary), ...settings,
     },
   });
+  const schema = variant ? api.sealSchemaFamily(base).createVariant({ revision: variant, fields: [] }).schema : base;
   if (plugin) auth.createAuthPlugin(permissions, { defaultPolicy: 'ALLOW' }).onSchemaChange({ schema });
   const call = (source, owner = 'opaque') => graphql({ schema, source, contextValue: { owner, token: 'session-token' } });
   const submit = (uuid = randomUUID(), mode = true) => call(`mutation {
@@ -135,6 +136,33 @@ it('isolates revisions, schema shapes and keys and never makes an incompatible w
   const calls = db.store.claim.mock.calls.length;
   await delay(45);
   expect(db.store.claim).toHaveBeenCalledTimes(calls);
+});
+
+it.each([null, 'public'])('keeps identical SDL on revision %s from executing a restricted variant’s batch', async variant => {
+  const db = shared();
+  const restricted = { variant: 'restricted', permissions: { Mutation: { additem: false } } };
+  const host = node(db, restricted);
+  const uuid = randomUUID();
+  const { jobId } = (await host.submit(uuid)).data.transactionAsync;
+  const allowed = node(db, { variant });
+  const other = (await allowed.submit()).data.transactionAsync;
+  const stop = allowed.start();
+  try {
+    await expect.poll(async () => (await allowed.read(other.jobId)).status).toBe('SUCCEEDED');
+    expect(await host.read(jobId)).toMatchObject({ status: 'PENDING', processed: 0 });
+    expect(await allowed.read(jobId)).toBeNull();
+    expect((await allowed.submit(uuid)).errors?.[0].extensions.code).toBe('IDEMPOTENCY_CONFLICT');
+  } finally { await stop(); }
+
+  const matching = node(db, restricted);
+  expect((await matching.submit(uuid)).data.transactionAsync.jobId).toBe(jobId);
+  const finish = matching.start();
+  try {
+    await expect.poll(async () => (await host.read(jobId)).status).toBe('FAILED');
+    expect(await host.read(jobId)).toMatchObject({
+      committed: 0, results: [{ errorCode: 'FORBIDDEN' }, { errorCode: 'FORBIDDEN' }],
+    });
+  } finally { await finish(); }
 });
 
 it('drains a claimed row before stopping, then rechecks the owner on restart without replaying a confirmed row', async () => {
@@ -257,4 +285,109 @@ it('recovers an admission whose commit reply was lost, including the original sc
     expect(seen[0].stamp).toEqual({ date: new Date('2001-01-01'), value: 12345678901234567890n });
     expect(submitter.errors).toEqual([]);
   } finally { await stop(); }
+});
+
+it('defers an unavailable authority lookup durably and checks live grants after restart', async () => {
+  const db = shared();
+  const owner = node(db);
+  const { jobId } = (await owner.submit()).data.transactionAsync;
+  const context = vi.fn(() => { throw new Error('private outage'); });
+  const offline = node(db, { settings: { ...options, context } });
+  const stop = offline.start();
+  try {
+    await expect.poll(() => context.mock.calls.length).toBeGreaterThanOrEqual(2);
+  } finally { await stop(); }
+  expect(await owner.read(jobId)).toMatchObject({ processed: 0, status: 'RUNNING', results: [] });
+  expect(offline.errors).toEqual([]);
+  const revoked = node(db, { permissions: { Mutation: { additem: () => false } } });
+  const finish = revoked.start();
+  try {
+    await expect.poll(async () => (await owner.read(jobId)).status, { timeout: 3000 }).toBe('FAILED');
+    expect((await owner.read(jobId)).results.map(r => r.errorCode)).toEqual(['FORBIDDEN', 'FORBIDDEN']);
+  } finally { await finish(); }
+});
+
+it('settles explicit context denials immediately without deferring them', async () => {
+  const db = shared();
+  const context = vi.fn().mockResolvedValueOnce(null).mockRejectedValueOnce(new ForbiddenError());
+  const worker = node(db, { settings: { ...options, context } });
+  const { jobId } = (await worker.submit()).data.transactionAsync;
+  const stop = worker.start();
+  try {
+    await expect.poll(async () => (await worker.read(jobId)).status).toBe('FAILED');
+    expect(context).toHaveBeenCalledTimes(2);
+    expect(worker.errors.map(e => e.errorCode)).toEqual(['FORBIDDEN', 'FORBIDDEN']);
+  } finally { await stop(); }
+});
+
+it('bounds deferred attempts per row and applies backoff using the store clock', async () => {
+  const db = shared();
+  const owner = node(db);
+  const { jobId } = (await owner.submit()).data.transactionAsync;
+  // Move the store clock to the next due time on each claim. The host clock stays put.
+  let now = 1000000;
+  const waits = [];
+  db.store.claim.mockImplementation(async (scope, leaseMs, token) => {
+    const row = [...db.jobs.values()].find(job => job.workScope === scope);
+    if (!row) return null;
+    if (row.readyAt) waits.push(row.readyAt - now);
+    now = Math.max(now, row.readyAt);
+    Object.assign(row, { status: token, readyAt: now + leaseMs });
+    return structuredClone(row);
+  });
+  const context = vi.fn(() => { throw new Error('private lookup'); });
+  const worker = node(db, { settings: { ...options, context } });
+  const stop = worker.start();
+  try {
+    await expect.poll(async () => (await owner.read(jobId)).status, { timeout: 4000 }).toBe('FAILED');
+    expect(context).toHaveBeenCalledTimes(22);
+    expect(waits).toHaveLength(20);
+    expect(waits.every(ms => ms >= 250)).toBe(true);
+    expect(waits[4]).toBeGreaterThan(waits[0]);
+    expect(worker.errors.map(e => e.errorCode)).toEqual(['MUTATION_FAILED', 'MUTATION_FAILED']);
+    expect(JSON.stringify([...db.jobs.values()])).not.toContain('private lookup');
+  } finally { await stop(); }
+});
+
+it.each(['denial', 'outage'])('a stale worker cannot replace a newer claim with its own %s', async reason => {
+  const db = shared();
+  const owner = node(db);
+  const { jobId } = (await owner.submit()).data.transactionAsync;
+  let release;
+  const first = node(db, { settings: { ...options, context: () => new Promise((resolve, reject) => {
+    release = () => reason === 'denial' ? resolve(null) : reject(new Error('offline'));
+  }) } });
+  const stop = first.start();
+  try {
+    await expect.poll(() => typeof release).toBe('function');
+    const row = db.jobs.get(db.jobs.get(jobId).children[0]);
+    // A second server reclaimed this row and is still executing it.
+    const token = 'RUNNING:' + randomUUID();
+    row.status = token;
+    const drain = stop();
+    release();
+    await drain;
+    expect(db.jobs.get(row.jobId).status).toBe(token);
+    expect(first.errors).toEqual([]);
+    expect((await owner.read(jobId)).processed).toBe(0);
+  } finally { release?.(); await stop(); }
+});
+
+it('does not claim a row while a local job occupies the last active slot', async () => {
+  const db = shared();
+  const owner = node(db);
+  const { jobId } = (await owner.submit()).data.transactionAsync;
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const context = vi.fn(async owner => { await gate; return { owner }; });
+  const worker = node(db, { settings: { ...options, context, maxActive: 1 } });
+  expect((await worker.submit(randomUUID(), false)).errors).toBeUndefined();
+  await expect.poll(() => context.mock.calls.length).toBe(1);
+  const stop = worker.start();
+  try {
+    await delay(50);
+    expect(db.store.claim).not.toHaveBeenCalled();
+    release();
+    await expect.poll(async () => (await owner.read(jobId)).status).toBe('SUCCEEDED');
+  } finally { release(); await stop(); }
 });
