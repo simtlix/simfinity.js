@@ -569,22 +569,15 @@ const normalizeNestedCollections = (value, name) => {
   throw new SimfinityError(`${name} must be 'all' or 'none', got ${describeCap(value)}`, 'MCP_INVALID_OPTIONS', 500);
 };
 
-/**
- * Normalize the `transactionTools` option: undefined, null or false leave
- * the generated transaction field unpublished, true publishes it (see
- * {@link transactionPlan}). Any other value, such as 'yes' or 1, throws
- * MCP_INVALID_OPTIONS.
- * @param {*} value
- * @returns {boolean}
- */
-const normalizeTransactionTools = (value) => {
+// Publishing additional writes always requires a literal true.
+const normalizeToolSwitch = (name, value) => {
   if (value == null || value === false) {
     return false;
   }
   if (value === true) {
     return true;
   }
-  throw new SimfinityError(`transactionTools must be true, false or null, got ${describeCap(value)}`, 'MCP_INVALID_OPTIONS', 500);
+  throw new SimfinityError(`${name} must be true, false or null, got ${describeCap(value)}`, 'MCP_INVALID_OPTIONS', 500);
 };
 
 /**
@@ -936,6 +929,127 @@ const isJobOrSetRoot = (kind, fieldName, field) => {
   return /^UpdateManyResult(?:[2-9]|[1-9]\d+)$/.test(result)
     && field.args.some(arg => arg.name === 'where' && String(arg.type) === 'QLFilterGroup!')
     && field.args.some(arg => arg.name === 'patch' && /^\w+SetPatch(?:[2-9]|[1-9]\d+)?!$/.test(String(arg.type)));
+};
+
+// Exclusion above is deliberately broader than publication. A rebuilt
+// schema must retain the generated descriptions and the source roots.
+// Source checks also bind the async transaction's keys to its own input.
+const jobOrSetPlan = (kind, field, mutation, { asyncMutationTools, updateManyTools, transactionTools }) => {
+  if (kind === 'query') {
+    return asyncMutationTools && (field.extensions?.simfinityMutationJob === true
+      || field.description === 'Read a mutation receipt for the current owner.') ? { op: 'mutationJob' } : null;
+  }
+  const roots = mutation.getFields();
+  const submission = getNamedType(field.type).name === 'MutationJobHandle';
+  let source = field;
+  if (submission) {
+    if (!asyncMutationTools || !(field.type instanceof GraphQLObjectType)
+      || String(field.type.getFields().jobId?.type) !== 'ID!' || Object.keys(field.type.getFields()).length !== 1) return null;
+    const key = field.extensions?.simfinityAsync?.source ?? field.name.slice(0, -'Async'.length);
+    source = roots[key];
+    if (!source || (!field.extensions?.simfinityAsync?.source
+      && field.description !== `Submit ${key} for asynchronous execution and return a job handle.`)) return null;
+    if (!field.args.some(arg => arg.name === 'idempotencyKey' && String(arg.type) === 'ID')
+      || field.args.length !== source.args.length + (hasArg(field, 'bestEffort') ? 2 : 1)
+      || !source.args.every(arg => field.args.some(candidate =>
+        candidate.name === arg.name && String(candidate.type) === String(arg.type)))) return null;
+    if (hasArg(field, 'operations') || isTransactionShaped(key, source, mutation)) {
+      const plan = transactionTools && transactionPlan(key, source, mutation);
+      return plan ? { op: 'asyncMutation', source, plan } : null;
+    }
+  }
+  if (isJobOrSetRoot('mutation', source.name, source)) {
+    if (!updateManyTools) return null;
+    const root = roots[`update${source.name.slice('updateMany'.length)}`];
+    const patch = getNamedType(source.args.find(arg => arg.name === 'patch')?.type);
+    const where = getNamedType(source.args.find(arg => arg.name === 'where')?.type);
+    const counts = source.type instanceof GraphQLObjectType && source.type.getFields();
+    if (!(root?.type instanceof GraphQLObjectType) || !(patch instanceof GraphQLInputObjectType)
+      || !counts || Object.keys(counts).length !== 2 || String(counts.matchedCount?.type) !== 'Int!'
+      || String(counts.modifiedCount?.type) !== 'Int!' || !(where instanceof GraphQLInputObjectType)
+      || String(where.getFields().conditions?.type) !== '[QLFilterCondition]'
+      || classifyOperation('mutation', root.name, root, mutation) !== 'update'
+      || source.description !== `Apply a uniform patch to the writable ${root.type.name} records matching the scoped filter.`
+      || !source.args.some(arg => arg.name === 'where' && String(arg.type) === 'QLFilterGroup!')) return null;
+    return { op: submission ? 'asyncMutation' : 'updateMany', source, root, patch };
+  }
+  if (!(source.type instanceof GraphQLObjectType)) return null;
+  // Action descriptions are arbitrary, even "add". Rebuilt schemas keep
+  // distinct create and update input types where action markers are lost.
+  const create = classifyOperation('mutation', source.name, source, mutation) === 'add'
+    && source.args.some(arg => arg.name === 'input' && getNamedType(arg.type).name === `${source.type.name}Input`);
+  return { op: 'asyncMutation', source, root: source, create };
+};
+
+// Set writes use the scalar subset of the native list filter. In
+// particular, never suggest an empty selector, join or null assignment.
+const setInputSchema = (patch, defs) => {
+  const patchDef = defs[patch.name];
+  patchDef.minProperties = 1;
+  patchDef.properties = Object.fromEntries(Object.entries(patchDef.properties).map(([key, property]) =>
+    [key, { ...property, not: { type: 'null' } }]));
+  const group = defs.QLFilterGroup;
+  group.minProperties = 1;
+  group.description = 'Non-empty groups of stored scalar conditions, combined with AND or OR.';
+  group.properties = Object.fromEntries(['conditions', 'AND', 'OR'].map(key => [key, {
+    type: 'array', minItems: 1, items: { $ref: key === 'conditions' ? '#/$defs/QLFilterCondition' : '#/$defs/QLFilterGroup' },
+  }]));
+  delete defs.QLQuantifiedGroup;
+  const condition = defs.QLFilterCondition;
+  condition.description = 'Compare a stored scalar field against a literal value.';
+  condition.required = ['field', 'value'];
+  condition.properties = {
+    field: { type: 'string' }, operator: { $ref: '#/$defs/QLOperator' }, value: { not: { type: 'null' } },
+  };
+  defs.QLOperator = {
+    type: 'string',
+    enum: defs.QLOperator.enum.filter(op => !['CONTAINS_ALL', 'IS_EMPTY', 'IS_NOT_EMPTY'].includes(op)),
+  };
+};
+
+// The shared definitions are also used by legacy tools. Close a native
+// tool's definitions without mutating those objects.
+const nativeInputSchema = (field, registry, native) => {
+  const schema = argsToJSONSchema(field, registry);
+  for (const [key, def] of Object.entries(schema.$defs ?? {})) {
+    if (def.properties) schema.$defs[key] = { ...def, additionalProperties: false };
+  }
+  if (native.op === 'asyncMutation') {
+    schema.properties.idempotencyKey = {
+      type: 'string', pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$',
+      description: 'Optional random UUIDv4. Reuse with exactly the same submission to recover a lost acknowledgement.',
+    };
+  }
+  if (native.plan) schema.properties.operations.minItems = 1;
+  if (native.patch) setInputSchema(native.patch, schema.$defs);
+  return schema;
+};
+
+// GraphQL returns every selected key, including nulls. These fixed
+// acknowledgements and receipts never use the entity truncation envelope.
+const closeNativeOutput = schema => {
+  if (schema.items) closeNativeOutput(schema.items);
+  if (schema.properties) {
+    schema.additionalProperties = false;
+    schema.required = Object.keys(schema.properties);
+    for (const child of Object.values(schema.properties)) closeNativeOutput(child);
+  }
+};
+
+const nativeDescription = (field, native) => {
+  if (native.op === 'mutationJob') {
+    return `${field.description} Check status and authorized results by operationIndex. A null receipt is unavailable.`;
+  }
+  const parts = [field.description];
+  if (native.op === 'asyncMutation') {
+    parts.push('The jobId confirms admission only. Read mutationJob for the outcome. For a lost acknowledgement, use the original UUIDv4 idempotencyKey and identical arguments. An unkeyed repeat can duplicate writes.');
+    if (native.plan) {
+      parts.push('Operations are atomic by default.');
+      if (hasArg(field, 'bestEffort')) parts.push('bestEffort: true permits independent commits and partial failure. Use independent operations without cross-row references.');
+    }
+  }
+  if (native.patch) parts.push('Use a non-empty stored scalar filter and patch. Every match is updated in one transaction. A repeat may change versions or affect new matches.');
+  return parts.join(' ');
 };
 
 // Operation names core stamps on generated mutation fields
@@ -1429,6 +1543,7 @@ const buildAnnotations = (op, title, field) => {
     case 'aggregate':
     case 'customQuery':
     case 'virtualField':
+    case 'mutationJob':
       return { ...base, readOnlyHint: true };
     case 'update':
       return { ...base, readOnlyHint: false, idempotentHint: hasVersionPrecondition(field) || !acceptsAddedItems(field) };
@@ -1436,6 +1551,8 @@ const buildAnnotations = (op, title, field) => {
       return {
         ...base, readOnlyHint: false, destructiveHint: true, idempotentHint: true,
       };
+    case 'asyncMutation':
+    case 'updateMany':
     case 'transaction':
       return {
         ...base, readOnlyHint: false, destructiveHint: true, idempotentHint: false,
@@ -2452,6 +2569,21 @@ const limitErrorResult = (stringify, message, code, extensions) => ({
   isError: true,
 });
 
+// A native submission acknowledges admission, never execution. Preserve
+// only the bounded handle or set counters even under a one-byte cap. Do
+// not exempt arbitrary data returned by a mismatched remote endpoint.
+const nativeAcknowledgement = (entry, data) => {
+  const root = data?.[entry.fieldName];
+  if (entry.op === 'asyncMutation') {
+    const jobId = root?.jobId;
+    if (typeof jobId === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(jobId)) return { jobId };
+  } else if (Number.isInteger(root?.matchedCount) && Number.isInteger(root?.modifiedCount)
+    && root.modifiedCount >= 0 && root.modifiedCount <= root.matchedCount && root.matchedCount <= 2147483647) {
+    return { matchedCount: root.matchedCount, modifiedCount: root.modifiedCount };
+  }
+  return null;
+};
+
 /**
  * The declared argument an unknown key most likely meant, or undefined. A
  * case-insensitive match always counts. Otherwise the edit distance may be 1
@@ -2960,6 +3092,12 @@ const createCallTool = ({
     if (invalidOperations !== undefined) {
       return limitErrorResult(stringify, invalidOperations, 'MCP_UNKNOWN_ARGUMENT');
     }
+    // A remote variant may declare a wider patch under the same type name.
+    if (entry.patchFields && isRecord(args.patch) && (
+      ![null, Object.prototype].includes(Object.getPrototypeOf(args.patch))
+      || Reflect.ownKeys(args.patch).some(key => !entry.patchFields.has(key)))) {
+      return limitErrorResult(stringify, `Undeclared patch field for tool "${call.name}". The tool was not executed.`, 'MCP_UNKNOWN_ARGUMENT');
+    }
     if (entry.hasPagination) {
       if (limits.defaultPagination && args.pagination == null) {
         args = { ...args, pagination: { ...limits.defaultPagination } };
@@ -3057,15 +3195,33 @@ const createCallTool = ({
     if (!isError && data !== null && typeof data === 'object' && totalCount !== undefined) {
       data = { ...data, [entry.countKey]: totalCount };
     }
+    const fixed = entry.op === 'asyncMutation' || entry.op === 'updateMany';
+    const acknowledgement = fixed && nativeAcknowledgement(entry, data);
+    if (fixed && !isError) {
+      if (!acknowledgement) {
+        return limitErrorResult(stringify, 'Missing native acknowledgement. The outcome is unknown.', 'MCP_INVALID_RESPONSE');
+      }
+      data = { [entry.fieldName]: acknowledgement };
+    }
     const payload = isError ? { errors: result.errors } : data;
     if (isError && result.data != null) {
       // Keep partial results visible, subject to the same result-size cap.
       payload.data = result.data;
     }
     const text = stringify(payload);
-    if (limits.maxResultBytes) {
+    if (limits.maxResultBytes && !(fixed && !isError)) {
       const bytes = Buffer.byteLength(text, 'utf8');
       if (bytes > limits.maxResultBytes) {
+        if (fixed || entry.op === 'mutationJob') {
+          const cause = result.errors?.[0]?.extensions?.code;
+          const message = entry.op === 'mutationJob'
+            ? 'The mutation receipt response exceeds maxResultBytes. Use a narrower receipt query or a larger result limit.'
+            : 'The native write returned errors exceeding maxResultBytes. Check the receipt or current data before further changes.';
+          return limitErrorResult(stringify, message, 'MCP_RESULT_TOO_LARGE', {
+            ...(acknowledgement && { acknowledgement }),
+            ...(typeof cause === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(cause) && { causeCode: cause }),
+          });
+        }
         if (entry.kind === 'mutation') {
           return oversizedMutationResult({
             entry,
@@ -3199,7 +3355,12 @@ const buildToolDefinitions = (schema, options = {}, limits = {}) => {
   }
 
   const nestedCollections = normalizeNestedCollections(options.nestedCollections, 'nestedCollections');
-  const transactionTools = normalizeTransactionTools(options.transactionTools);
+  const transactionTools = normalizeToolSwitch('transactionTools', options.transactionTools);
+  const switches = {
+    transactionTools,
+    asyncMutationTools: normalizeToolSwitch('asyncMutationTools', options.asyncMutationTools),
+    updateManyTools: normalizeToolSwitch('updateManyTools', options.updateManyTools),
+  };
   // Every override is checked, published or not, so a misspelled tool key
   // or an excluded tool does not hide an invalid value.
   if (toolOverrides !== null && typeof toolOverrides === 'object') {
@@ -3239,21 +3400,20 @@ const buildToolDefinitions = (schema, options = {}, limits = {}) => {
   // its own name or 'mutation'; exclude names none of its operation keys, bare or prefixed; and, with type
   // filters, every type its operations write resolves, none is in excludeTypes, and includeTypes, when
   // set, lists them all. Its result type is no entity.
-  const includesTransaction = (fieldName, toolName, plan) => {
-    if (!selectedByName(fieldName, toolName, 'mutation')) {
-      return false;
-    }
-    if (exclude && plan.keys.some(({ key }) => matchesSelector(exclude, [key, `${toolNamePrefix}${key}`], null))) {
-      return false;
-    }
+  const excludedRoot = key => exclude && matchesSelector(exclude, [key, `${toolNamePrefix}${key}`], null);
+  const includesWrittenTypes = keys => {
     if (!includeTypes && !excludeTypes) {
       return true;
     }
-    const written = transactionWrittenTypes(plan.keys);
+    const written = transactionWrittenTypes(keys);
     return written !== null
       && !(excludeTypes && written.some((name) => excludeTypes.includes(name)))
       && !(includeTypes && written.some((name) => !includeTypes.includes(name)));
   };
+  const includesTransaction = (fieldName, toolName, plan, submission = false) =>
+    selectedByName(fieldName, toolName, 'mutation')
+    && !plan.keys.some(({ key }) => excludedRoot(key) || (submission && excludedRoot(`${key}Async`)))
+    && includesWrittenTypes(plan.keys);
 
   // The selection of a transaction field: the result's id, then each operation key selected with the
   // rules of its root (see rootToolRules). The result list takes no level of selectionDepth.
@@ -3299,9 +3459,19 @@ const buildToolDefinitions = (schema, options = {}, limits = {}) => {
       return;
     }
     for (const [fieldName, field] of Object.entries(rootType.getFields())) {
-      if (isJobOrSetRoot(kind, fieldName, field)) continue;
       const toolName = `${toolNamePrefix}${fieldName}`;
-      const op = classifyOperation(kind, fieldName, field, kind === 'mutation' ? rootType : undefined);
+      let native;
+      if (isJobOrSetRoot(kind, fieldName, field)) {
+        native = jobOrSetPlan(kind, field, rootType, switches);
+        if (!native || (native.source && excludedRoot(native.source.name))
+          || (native.root && excludedRoot(native.root.name))) continue;
+        // A receipt query can return results for any entity.
+        if (native.op === 'mutationJob' && (includeTypes || excludeTypes)) continue;
+        if (native.plan && !includesTransaction(fieldName, toolName, native.plan, true)) continue;
+        const input = native.root && !native.patch && native.root.args.find(arg => arg.name === 'input');
+        if (input && !includesWrittenTypes([{ root: native.root, valueType: input.type }])) continue;
+      }
+      const op = native?.op ?? classifyOperation(kind, fieldName, field, kind === 'mutation' ? rootType : undefined);
       // Core's generated transaction field, and any mutation shaped like it, is never a custom tool; only
       // transactionTools publishes the field, and only when transactionPlan recognizes it.
       let plan = null;
@@ -3321,8 +3491,8 @@ const buildToolDefinitions = (schema, options = {}, limits = {}) => {
           continue;
         }
       }
-      const entityType = plan ? null : resolveEntityType(op, fieldName, field);
-      if (!plan && !isIncluded({
+      const entityType = native ? native.root?.type : plan ? null : resolveEntityType(op, fieldName, field);
+      if (!plan && !native?.plan && !isIncluded({
         names: [fieldName, toolName],
         kind,
         entityName: entityType ? entityType.name : null,
@@ -3342,6 +3512,9 @@ const buildToolDefinitions = (schema, options = {}, limits = {}) => {
       }
 
       const override = toolOverrides[toolName] || toolOverrides[fieldName] || {};
+      if (native && kind === 'mutation' && override.selection) {
+        throw new SimfinityError(`A selection override cannot replace the acknowledgement of ${toolName}`, 'MCP_INVALID_OPTIONS', 500);
+      }
       const depth = override.selectionDepth ?? selectionDepth;
       // The tool's own value wins; an explicit selection ignores both.
       const collections = override.nestedCollections == null
@@ -3349,13 +3522,20 @@ const buildToolDefinitions = (schema, options = {}, limits = {}) => {
         : normalizeNestedCollections(override.nestedCollections, `toolOverrides.${toolName}.nestedCollections`);
       // A named view is titled by its name, not as the generated list of its type.
       const title = override.title || (isViewField(field) ? fieldName : buildToolTitle(op, fieldName, entityType));
-      const baseDescription = override.description || buildToolDescription(op, fieldName, field, entityType);
+      const baseDescription = override.description || (native
+        ? nativeDescription(field, native) : buildToolDescription(op, fieldName, field, entityType));
       // A transaction's operations of protected types carry their versions inside `operations`.
-      const versioned = plan
-        ? plan.keys.some(({ valueType }) => hasRecordVersionField(valueType))
+      const transaction = plan || native?.plan;
+      const versioned = transaction
+        ? transaction.keys.some(({ valueType }) => hasRecordVersionField(valueType))
         : hasVersionPrecondition(field);
-      const description = versioned ? `${baseDescription} ${VERSION_PRECONDITION_TEXT}` : baseDescription;
-      const annotations = { ...buildAnnotations(op, title, field), ...(override.annotations || {}) };
+      const versionText = native ? 'Supply the version read from the record for protected updates and deletes.' : VERSION_PRECONDITION_TEXT;
+      const description = versioned ? `${baseDescription} ${versionText}` : baseDescription;
+      const annotations = {
+        ...buildAnnotations(op, title, field),
+        ...(native?.create && { destructiveHint: false }),
+        ...(override.annotations || {}),
+      };
       const virtuals = virtualFieldsFor(field.type);
       let selection;
       if (override.selection) {
@@ -3368,7 +3548,7 @@ const buildToolDefinitions = (schema, options = {}, limits = {}) => {
         name: toolName,
         title,
         description,
-        inputSchema: argsToJSONSchema(field, defRegistry),
+        inputSchema: native ? nativeInputSchema(field, defRegistry, native) : argsToJSONSchema(field, defRegistry),
         annotations,
         kind,
       };
@@ -3376,7 +3556,7 @@ const buildToolDefinitions = (schema, options = {}, limits = {}) => {
       // Keys MCP adds next to the root field: the total of a counted list and
       // the notice that replaces an oversized mutation result.
       const countKey = op === 'list' && hasPagination ? resultKey(fieldName, 'totalCount') : undefined;
-      const truncationKey = kind === 'mutation' ? resultKey(fieldName, 'truncated') : undefined;
+      const truncationKey = kind === 'mutation' && !native ? resultKey(fieldName, 'truncated') : undefined;
       const returnsVersion = hasRecordVersionField(field.type);
       // An explicit selection override makes the mirrored output schema
       // unreliable, so it is omitted rather than published wrong.
@@ -3384,6 +3564,7 @@ const buildToolDefinitions = (schema, options = {}, limits = {}) => {
         tool.outputSchema = plan
           ? transactionOutputSchema(fieldName, field, plan)
           : buildOutputSchema(fieldName, field, depth, collections, virtuals);
+        if (native) closeNativeOutput(tool.outputSchema);
         if (countKey) {
           tool.outputSchema.properties[countKey] = countPropertySchema(countKey);
         }
@@ -3408,9 +3589,10 @@ const buildToolDefinitions = (schema, options = {}, limits = {}) => {
         returnsVersion,
         // A transaction's operation keys, with whether each root returns a version, for its compact
         // oversized value (see compactTransactionValue).
-        transactionKeys: plan
-          ? new Map(plan.keys.map(({ key, root }) => [key, { returnsVersion: hasRecordVersionField(root.type) }]))
+        transactionKeys: transaction
+          ? new Map(transaction.keys.map(({ key, root }) => [key, { returnsVersion: hasRecordVersionField(root.type) }]))
           : undefined,
+        patchFields: native?.patch ? new Set(Object.keys(native.patch.getFields())) : undefined,
         // Whether each item of a transaction's result is reduced to its id and its own operation key (see
         // pruneTransactionValue): only with the generated selection, whose result keys are the field names.
         pruneTransaction: !!plan && !override.selection,
@@ -3559,7 +3741,7 @@ const prepareMCPTools = (schema, options = {}) => {
  * `inputSchema`, an `outputSchema` and behavioral `annotations` (see
  * {@link classifyOperation} and {@link buildAnnotations}).
  *
- * Generated job submissions, mutationJob and set updates stay GraphQL-only.
+ * Generated job submissions, mutationJob and set updates are hidden by default.
  *
  * Virtual fields (core's `extensions.virtual`) are read through their type's
  * tools. A virtual field with a required argument that has no default is
@@ -3626,6 +3808,11 @@ const prepareMCPTools = (schema, options = {}) => {
  *   text content block of results, which `limits.maxResultBytes` measures:
  *   pretty-printed, or 'compact' without whitespace. Other values throw
  *   MCP_INVALID_OPTIONS.
+ * @param {boolean|null} [options.asyncMutationTools] publish native submissions
+ *   and the owner's mutationJob query. Transaction and set submissions require
+ *   their own switches too. Type filters suppress the cross-type query.
+ * @param {boolean|null} [options.updateManyTools] publish eligible set updates.
+ *   Excluding the underlying update also excludes the set and its submission.
  * @param {boolean|null} [options.transactionTools] publish the generated
  *   transaction field (core's `transaction` schema option) as one destructive,
  *   non-idempotent multi-write tool. Off by default (undefined, null or
@@ -3862,7 +4049,8 @@ export const startStdioMCPServer = async (schema, options = {}) => {
  * enabling per-request authentication (e.g. reading an Authorization header).
  * The SDK and its Streamable HTTP transport are loaded first, then
  * `transportOptions`, `execution`, `toolMiddleware`, `limits`, `textFormat`,
- * `nestedCollections`, `transactionTools` and `schemaPlugins` are validated,
+ * `nestedCollections`, `transactionTools`, `asyncMutationTools`,
+ * `updateManyTools` and `schemaPlugins` are validated,
  * and asynchronous schemaPlugins hooks awaited, before the handler is returned.
  *
  * @param {import('graphql').GraphQLSchema} schema

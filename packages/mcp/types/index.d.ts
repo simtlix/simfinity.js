@@ -34,8 +34,8 @@ export interface MCPTool {
    * an undeclared key before the call reaches the server (and its
    * middleware); `callTool` rejects an undeclared key the caller sent with
    * MCP_UNKNOWN_ARGUMENT. Date/DateTime/Time scalars keep a string `format`
-   * here as a hint for the value to send. Generated tools share one object
-   * per input or enum type in their `$defs`, so treat tool definitions as
+   * here as a hint for the value to send. Native async and set tools also
+   * close nested inputs. Tools can share objects in `$defs`, so treat them as
    * read-only and copy one (e.g. with structuredClone) before changing it.
    */
   inputSchema: JSONSchema;
@@ -45,7 +45,8 @@ export interface MCPTool {
    * set for the tool, since the mirrored schema could no longer be guaranteed
    * accurate. Next to the root field it declares the optional keys MCP adds:
    * `totalCount` on list tools with a `pagination` argument, and `truncated`
-   * on mutation tools when `limits.maxResultBytes` is set (`__totalCount` /
+   * on mutation tools other than native submissions and set updates when
+   * `limits.maxResultBytes` is set (`__totalCount` /
    * `__truncated` when the root field itself has that name). A scalar field
    * gets a JSON `type` only when it is a GraphQL spec scalar or a
    * createValidatedScalar chain ending at one; any other scalar (Date,
@@ -65,7 +66,10 @@ export interface MCPTool {
    * `onDelete` with `null`. Creates, state-machine transitions and custom
    * mutations get `readOnlyHint: false` only. The transaction tool (see
    * {@link GenerateMCPToolsOptions.transactionTools}) is always
-   * `destructiveHint: true` and `idempotentHint: false`. Mutations are
+   * `destructiveHint: true` and `idempotentHint: false`. Set updates and
+   * async submissions have the same hints except that an async create has
+   * `destructiveHint: false`. The optional submission key does not make
+   * unkeyed submissions safe to repeat. Mutations are
    * recognized by core's `extensions.simfinityMutation` marker or, without it,
    * by the placeholder description plus the matching name prefix, never by
    * name alone. `toolOverrides` annotations are merged over these.
@@ -237,7 +241,9 @@ export interface MCPToolOverride {
    * returned as selected instead of reduced to `id` and their own operation
    * key. The `selection` of an operation's own tool is not reused inside the
    * transaction tool, so fields it hides still appear in the transaction
-   * result: hide them with field authorization instead.
+   * result: hide them with field authorization instead. Async and set
+   * writes reject selection overrides (MCP_INVALID_OPTIONS) to preserve
+   * their acknowledgements. A `mutationJob` query accepts a narrower selection.
    */
   selection?: string;
 }
@@ -284,7 +290,11 @@ export interface MCPLimits {
    * back), `extensions.firstError` and the ids in `data` when present.
    * Limit diagnostics (including that notice and MCP_UNKNOWN_ARGUMENT), MCP
    * envelope overhead, duplicate structuredContent and middleware-created
-   * results are exempt.
+   * results are exempt. The fixed acknowledgements of native async
+   * submissions (jobId) and set updates (matchedCount and modifiedCount)
+   * are also exempt. Oversized receipt reads and native write errors give
+   * MCP_RESULT_TOO_LARGE with an optional causeCode and, for partial
+   * responses, an optional acknowledgement. Admission does not prove commit.
    */
   maxResultBytes?: number;
 }
@@ -493,6 +503,25 @@ export interface GenerateMCPToolsOptions {
    */
   transactionTools?: boolean | null;
   /**
+   * Publish generated async submissions and the owner's `mutationJob` query.
+   * Off by default. Requires literal true, as for `transactionTools`.
+   * An async transaction also requires `transactionTools`; an async set
+   * update requires `updateManyTools`. The tool's own name must pass
+   * include/exclude. Excluding a source also excludes its async sibling.
+   * Type filters apply to all types written, including nested collection
+   * targets, and suppress the cross-type receipt query. A transaction must
+   * also pass its operation filters for both sync and async operation names.
+   * Available arguments (including bestEffort) come from the active schema.
+   */
+  asyncMutationTools?: boolean | null;
+  /**
+   * Publish generated scoped set updates. Off by default. Requires literal
+   * true, as for `transactionTools`. Type filters apply to the updated
+   * entity. Excluding its ordinary update also excludes its set updates.
+   * Both modes reject patch keys outside the advertised input before execution.
+   */
+  updateManyTools?: boolean | null;
+  /**
    * @deprecated Ignored. It never changed the generated selection: every
    * scalar/enum field without required arguments, `id` included, is selected,
    * and an object type with none selects `__typename`.
@@ -684,7 +713,8 @@ export function startStdioMCPServer(
  * standalone SSE stream and no session to terminate (MCP clients treat a 405
  * on GET as no server stream). The SDK and its transport load first; then
  * `transportOptions`, `execution`, `toolMiddleware`, `limits`, `textFormat`,
- * `nestedCollections`, `transactionTools` and `schemaPlugins` are validated, and asynchronous `schemaPlugins` hooks
+ * `nestedCollections`, `transactionTools`, `asyncMutationTools`,
+ * `updateManyTools` and `schemaPlugins` are validated, and asynchronous `schemaPlugins` hooks
  * awaited, before the handler is returned; `options.limits` is read again
  * for every request and call.
  */

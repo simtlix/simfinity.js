@@ -48,6 +48,21 @@ export interface TransformInputOptions { mode?: 'create' | 'update'; skipFields?
 export interface CollectionDelta { added?: readonly Record<string, unknown>[]; updated?: readonly Record<string, unknown>[]; deleted?: readonly (string | Record<string, unknown> | null)[]; }
 export interface CollectionDeltaOptions extends TransformInputOptions { connectionField?: string | null; }
 export interface MutationOptions extends TransformInputOptions { transform?: boolean; }
+export interface AsyncMutationOptions { idempotencyKey?: string; }
+export interface AsyncTransactionOptions extends AsyncMutationOptions { name?: string; bestEffort?: boolean; }
+export interface UpdateManyResult { matchedCount: number; modifiedCount: number; }
+export interface MutationJobHandle { jobId: string; }
+export interface MutationJobResult {
+  operationIndex: number; operation: string; id: string | null;
+  committed?: boolean | null; errorCode?: string | null; version?: number | null;
+}
+export interface MutationJob extends MutationJobHandle {
+  status: 'PENDING' | 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'UNKNOWN' | 'PARTIAL';
+  operation: string; createdAt: string; finishedAt: string | null;
+  total: number; committed: number | null; processed?: number | null;
+  matchedCount?: number | null; modifiedCount?: number | null;
+  errorCode: string | null; operationIndex: number | null; results: MutationJobResult[];
+}
 export interface GraphQLErrorData { message: string; extensions?: Record<string, unknown>; path?: readonly (string | number)[]; locations?: readonly { line: number; column: number }[]; }
 export interface GraphQLResponse<T = Record<string, unknown>> { data?: T | null; errors?: GraphQLErrorData[]; extensions?: Record<string, unknown>; }
 export default class SimfinityClient {
@@ -66,6 +81,15 @@ export default class SimfinityClient {
   delete<T = Record<string, unknown>>(typeName: string, id: string, fields?: string, options?: { version?: number }): Promise<T | null>;
   transition<T = Record<string, unknown>>(typeName: string, action: string, id: string, inputOrFields?: Record<string, unknown> | string, fields?: string): Promise<T | null>;
   transaction<T = Record<string, unknown>>(operations: readonly Record<string, unknown>[], fields?: string, options?: { name?: string }): Promise<T[] | null>;
+  updateMany(typeName: string, where: FilterGroup, patch: Record<string, unknown>): Promise<UpdateManyResult>;
+  addAsync(typeName: string, input: Record<string, unknown>, options?: MutationOptions & AsyncMutationOptions): Promise<MutationJobHandle>;
+  updateAsync(typeName: string, id: string, input: Record<string, unknown>, options?: MutationOptions & AsyncMutationOptions): Promise<MutationJobHandle>;
+  deleteAsync(typeName: string, id: string, options?: AsyncMutationOptions & { version?: number }): Promise<MutationJobHandle>;
+  transitionAsync(typeName: string, action: string, id: string, input?: Record<string, unknown>, options?: AsyncMutationOptions): Promise<MutationJobHandle>;
+  transactionAsync(operations: readonly Record<string, unknown>[], options?: AsyncTransactionOptions): Promise<MutationJobHandle>;
+  updateManyAsync(typeName: string, where: FilterGroup, patch: Record<string, unknown>, options?: AsyncMutationOptions): Promise<MutationJobHandle>;
+  mutationJob(jobId: string): Promise<MutationJob | null>;
+  mutationJob<T = Record<string, unknown>>(jobId: string, fields: string): Promise<T | null>;
   customMutation<T = unknown>(name: string, args?: Record<string, unknown>, fields?: string): Promise<T>;
   execute<T = Record<string, unknown>>(query: string, variables?: Record<string, unknown>): Promise<GraphQLResponse<T>>;
   getTypes(): Record<string, TypeInfo>; getQueries(): Record<string, OperationInfo>; getMutations(): Record<string, OperationInfo>;

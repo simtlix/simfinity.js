@@ -114,9 +114,20 @@ This rule applies when publication is requested or explicitly included in the wo
 
 `@simtlix/simfinity-js-client` now lives in `packages/client` and joins the seven-package aligned source release set. Its existing 1.1 JavaScript API and default import remain supported. Version 3.19.0 is the first aligned client release. Its npm Trusted Publisher must authorize this repository, `release.yml` and `npm-release`; verify GitHub Packages permissions too. Aligning a manifest does not publish a package or replace an existing tag. No one-time new-package bootstrap is needed merely to move this existing npm package. See the [client guide](../guide/client).
 
+## Public surface checklist
+
+Use this checklist for every new capability at design time, in the PR and again before releasing the candidate. Link the evidence or explain why a surface deliberately stays unchanged. An unsafe default or an unsupported operation needs an explicit decision.
+
+- [ ] GraphQL schema and native resolvers cover enabled, disabled and renamed operations. Exercise grants, scopes, lifecycle, errors and results on each supported engine.
+- [ ] Inspect the actual [descriptor endpoint](../reference/client-descriptor) and supported introspection paths. Test schema changes at a shared URL, authorization and cache validators. Keep request data and secrets out of metadata.
+- [ ] Check [JavaScript client](../guide/client) discovery, helpers, selections, compatibility and failures. Keep defaults aligned with GraphQL.
+- [ ] Review [MCP](../guide/mcp) publication defaults and filters, generated input and output schemas, annotations, size limits, in-process context and authenticated remote execution.
+- [ ] Verify public TypeScript exports, package boundaries and isolated installed consumers with `npm run test:packages`. Test the exact candidate archives for a release.
+- [ ] Update the repository and package READMEs, guides, reference, compatibility notes and affected examples or starters. Build the site and verify starter downloads and usage.
+
 ## Release a new version
 
-**Release Simfinity** (`.github/workflows/release.yml`) publishes only when a `vX.Y.Z` tag is pushed or its GitHub release is published. Releases with other tag prefixes, including the independent ESLint plugin, are skipped. Changing versions, merging into `master`, and saving a draft release do not publish packages. Prepare the version in a reviewed pull request first:
+**Release Simfinity** (`.github/workflows/release.yml`) publishes only when a `vX.Y.Z` tag is pushed or its GitHub release is published. Releases with other tag prefixes, including the independent ESLint plugin, are skipped. Changing versions, merging into `master`, and saving a draft release do not publish packages. Check the [public surfaces](#public-surface-checklist) against the candidate and prepare the version in a reviewed pull request first.
 
 ```sh
 node scripts/release-packages.js version 3.4.1

@@ -11,6 +11,10 @@ import library from '../../package.json';
 
 This documentation covers Simfinity.js **{{ library.version }}**, for **MongoDB and PostgreSQL**. All seven packages, including the JavaScript client, are versioned together (see the [client guide](../guide/client)).
 
+## Unreleased changes after 3.26.0
+
+The [JavaScript client](../guide/client#native-jobs-and-set-updates) adds native submissions, receipt reads and scoped set writes. Existing calls and the default atomic mode stay unchanged. [MCP](../guide/mcp#native-jobs-and-set-updates) keeps these tools hidden until explicitly enabled. Upgrade the tool generator before configuring publication and review filters and limits. The [descriptor](../reference/client-descriptor#mount-the-http-handler) retains format 1 and preserves host cache selectors on compatible HTTP responses. The schema, job store and worker contracts are unchanged. Use generic GraphQL calls with the published 3.26.0 client.
+
 ## Upgrade to 3.26.0
 
 The asynchronous transaction now supports [independent operations](../guide/server-side-operations#commit-independent-operations) ([#261](https://github.com/simtlix/simfinity.js/issues/261)). Existing atomic submissions retain their behavior and key fingerprints. Enable `asyncMutations.bestEffort` only for schemas with a generated transaction. Update receipt readers and host permissions first. Handle the new `PARTIAL` status, progress, per-row errors and nullable IDs and revisions. Use a separate namespace during mixed deployments. The bundled job stores need no DDL change.
@@ -32,7 +36,7 @@ The [set update contract](../guide/server-side-operations#update-a-matching-set)
 
 ## Upgrade to 3.25.0
 
-Version 3.25.0 adds two independent schema options for MongoDB and PostgreSQL. Both require the native authorization plugin. Applications that omit them keep their existing schema and storage. Upgrade the runtime, [MCP generator](../guide/mcp#graphql-only-operations) and [descriptor](../reference/client-descriptor) together before enabling the new fields. Older MCP generators can expose these fields as custom tools.
+Version 3.25.0 adds two independent schema options for MongoDB and PostgreSQL. Both require the native authorization plugin. Applications that omit them keep their existing schema and storage. Upgrade the runtime, [MCP generator](../guide/mcp#native-jobs-and-set-updates) and [descriptor](../reference/client-descriptor) together before enabling the new fields. Older MCP generators can expose these fields as custom tools.
 
 [Asynchronous execution](../guide/server-side-operations#asynchronous-native-mutations) ([#255](https://github.com/simtlix/simfinity.js/issues/255)) adds typed submission fields and an owner-scoped `mutationJob` query. It requires dedicated receipt storage. Enable it before preparing PostgreSQL DDL, then apply and validate the new table. Reserve the job collection on MongoDB. Grant the new job and result fields explicitly. Derive a stable, unique `ownerKey(context)` from authenticated server state and reload current permissions with `context(ownerKey)`. The receipt stores this key verbatim, so never use credentials or client input. Use one UUIDv4 submission key per action and retain completed receipts through the client retry window. Retrying with the same key and input recovers the handle. A pending receipt can outlive its executor. Reconcile uncertain outcomes before resubmitting.
 

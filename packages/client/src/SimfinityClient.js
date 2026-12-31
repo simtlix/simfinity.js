@@ -45,6 +45,13 @@ function isDateTimeScalar(name) {
 
 const canAutoSelect = (field) => !field.args?.some((arg) => arg.type.kind === 'NON_NULL' && !arg.hasDefault);
 
+// Standard introspection has no descriptor operation tags. Recognize the
+// native signatures without changing the legacy public "custom" category.
+const isSubmission = info => info.returnType.name === 'MutationJobHandle' && info.name.endsWith('Async')
+  && info.args.some(arg => arg.name === 'idempotencyKey');
+const isSetUpdate = info => info.name.startsWith('updateMany') && /^UpdateManyResult(?:[2-9]|[1-9]\d+)?$/.test(info.returnType.name)
+  && info.args.some(arg => arg.name === 'where') && info.args.some(arg => arg.name === 'patch');
+
 function isScalarOrEnum(kind) {
   return kind === 'SCALAR' || kind === 'ENUM';
 }
@@ -508,10 +515,7 @@ export default class SimfinityClient {
     const name = mutationInfo.name;
     // Introspection lacks the descriptor's operation kinds. Keep native set
     // and job roots callable as custom mutations before matching entity suffixes.
-    const result = mutationInfo.returnType.name;
-    if (result === 'MutationJobHandle' && name.endsWith('Async') && mutationInfo.args.some(a => a.name === 'idempotencyKey')) return;
-    if (name.startsWith('updateMany') && /^UpdateManyResult(?:[2-9]|[1-9]\d+)?$/.test(result)
-      && mutationInfo.args.some(a => a.name === 'where') && mutationInfo.args.some(a => a.name === 'patch')) return;
+    if (isSubmission(mutationInfo) || isSetUpdate(mutationInfo)) return;
     for (const kind of ['add', 'update', 'delete']) {
       if (mutationInfo.description === kind && name.startsWith(kind) && knownTypeNames.includes(mutationInfo.returnType.name)) {
         Object.assign(mutationInfo, { category: kind, typeName: mutationInfo.returnType.name }); return;
@@ -800,6 +804,113 @@ export default class SimfinityClient {
     const info = options.name ? this._mutations.get(options.name) : [...this._mutations.values()].find((item) => item.category === 'transaction');
     if (!info || (this._descriptor && info.category !== 'transaction') || (!this._descriptor && !options.name)) throw new Error('Generated transaction not found; introspection requires an explicit transaction name');
     return this._executeMutation(info.name, info.returnType.name, { operations }, fields);
+  }
+
+  // -- Scoped sets and native job submissions ------------------------------
+
+  // A write can exist without a matching query. Do not use the legacy
+  // type-name fallback here: it can be another entity's endpoint name.
+  _nativeSource(typeName, kind) {
+    if (this._descriptor) return this._mutationName(typeName, kind);
+    const source = [...this._mutations.values()].find(item =>
+      item.returnType.name === typeName && item.description === kind && item.name.startsWith(kind));
+    if (!source) throw new Error(`No ${kind} mutation for '${typeName}'`);
+    return source.name;
+  }
+
+  _setMutation(typeName) {
+    this._ensureInitialized();
+    const singular = !this._descriptor && this._nativeSource(typeName, 'update').slice('update'.length);
+    const info = [...this._mutations.values()].find(item => this._descriptor
+      ? item.category === 'updateMany' && item.typeName === typeName
+      : singular && item.name === `updateMany${singular}` && isSetUpdate(item));
+    if (!info) throw new Error(`No updateMany mutation for '${typeName}'`);
+    return info.name;
+  }
+
+  async updateMany(typeName, where, patch) {
+    const result = await this._executeMutation(this._setMutation(typeName), typeName, { where, patch });
+    if (!Number.isInteger(result?.matchedCount) || !Number.isInteger(result?.modifiedCount)
+      || result.modifiedCount < 0 || result.modifiedCount > result.matchedCount) {
+      throw new Error('Invalid set update counts. Write outcome unknown.');
+    }
+    return result;
+  }
+
+  async _submit(source, args, { idempotencyKey }) {
+    const info = [...this._mutations.values()].find(item => this._descriptor
+      ? item.category === 'asyncMutation' && item.source === source
+      : item.name === `${source}Async` && isSubmission(item));
+    if (!info) throw new Error(`No async mutation for '${source}'`);
+    const handle = await this._executeMutation(info.name, info.returnType.name, { ...args, idempotencyKey }, 'jobId');
+    if (typeof handle?.jobId !== 'string' || !handle.jobId.trim()) {
+      throw new Error('Missing mutation job handle. Submission outcome unknown.');
+    }
+    return handle;
+  }
+
+  _submitInput(typeName, kind, input, options, id) {
+    this._ensureInitialized();
+    const source = this._nativeSource(typeName, kind);
+    const argument = this._mutations.get(source).args.find(arg => arg.name === 'input');
+    const value = options.transform ? this.transformInput(typeName, input, {
+      mode: kind === 'add' ? 'create' : 'update', inputType: unwrapType(argument.type).name, ...options,
+    }) : input;
+    return this._submit(source, { input: kind === 'add' ? value : { ...value, id } }, options);
+  }
+
+  async addAsync(typeName, input, options = {}) {
+    return this._submitInput(typeName, 'add', input, options);
+  }
+
+  async updateAsync(typeName, id, input, options = {}) {
+    return this._submitInput(typeName, 'update', input, options, id);
+  }
+
+  async deleteAsync(typeName, id, options = {}) {
+    this._ensureInitialized();
+    return this._submit(this._nativeSource(typeName, 'delete'), { id, version: options.version }, options);
+  }
+
+  async transitionAsync(typeName, action, id, input = {}, options = {}) {
+    this._ensureInitialized();
+    const singular = !this._descriptor && (this._typeNameToSingular.get(typeName)
+      ?? this._nativeSource(typeName, 'update').slice('update'.length));
+    const source = this._descriptor ? this._findTransitionMutation(typeName, action)
+      : singular && this._mutations.get(`${action}_${singular}`);
+    if (source?.returnType.name !== typeName) throw new Error(`No state machine transition '${action}' found for type '${typeName}'`);
+    return this._submit(source.name, { input: { ...input, id } }, options);
+  }
+
+  async transactionAsync(operations, options = {}) {
+    this._ensureInitialized();
+    const source = [...this._mutations.values()].find(item => (options.name === undefined || item.name === options.name)
+      && (this._descriptor ? item.category === 'transaction'
+        : item.description?.startsWith('Simfinity transaction:') && item.args.some(arg => arg.name === 'operations')));
+    if (!source) {
+      const sibling = this._mutations.get(options.name);
+      if (sibling && isSubmission(sibling) && sibling.args.some(arg => arg.name === 'operations')) {
+        const name = sibling.source ?? sibling.name.slice(0, -'Async'.length);
+        throw new Error(`transactionAsync expects the synchronous transaction name '${name}'`);
+      }
+      throw new Error('Generated async transaction not found');
+    }
+    return this._submit(source.name, { operations, bestEffort: options.bestEffort }, options);
+  }
+
+  async updateManyAsync(typeName, where, patch, options = {}) {
+    return this._submit(this._setMutation(typeName), { where, patch }, options);
+  }
+
+  async mutationJob(jobId, fields) {
+    this._ensureInitialized();
+    const info = [...this._queries.values()].find(item => this._descriptor ? item.category === 'mutationJob'
+      : item.name === 'mutationJob' && item.returnType.name === 'MutationJob' && item.args.some(arg => arg.name === 'jobId'));
+    if (!info) throw new Error('Generated mutationJob query not found');
+    const typeName = info.returnType.name;
+    const results = this._types.get(typeName).fields.find(field => field.name === 'results');
+    const selection = fields || this._getScalarFields(typeName) + (results ? ` results { ${this._getScalarFields(results.type.name)} }` : '');
+    return this.query(info.name, { jobId }, selection);
   }
 
   // -- State Machine -------------------------------------------------------
