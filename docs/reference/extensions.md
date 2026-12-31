@@ -13,7 +13,7 @@ Simfinity reads standard GraphQL `extensions` metadata when building models, inp
 | --- | --- | --- |
 | `relation` | Relationship configuration | Declares how an object or object collection is stored and resolved. |
 | `readOnly` | Boolean | Omits the field from generated create and update inputs. |
-| `updateMany` | `false` | Excludes this client assignment from [set updates](../guide/server-side-operations#update-a-matching-set) only (unreleased). |
+| `updateMany` | `false` | Excludes this client assignment from [set updates](../guide/server-side-operations#update-a-matching-set) only (since 3.25.1). |
 | `queryable` | Boolean | `false` rejects client filter, sort and aggregation paths through the field; `true` allows them for a field with its own `resolve`. |
 | `virtual` | `true` or `{ mcp }` | Resolves the field with its own `resolve` and stores it nowhere: it has no generated input and no filter, sort or aggregation argument or path. |
 | `unique` | Boolean | Adds a backend uniqueness structure for supported fields. |
@@ -168,8 +168,8 @@ The field-level shape is `{ CREATE: [validator], UPDATE: [validator] }`. Each va
 | Extension | Value | Effect |
 | --- | --- | --- |
 | `validations` | `{ CREATE, UPDATE }` validator arrays | Validates the full input and materialized model after field validation. |
-| `scope` | Plain object with optional `find`, `get_by_id`, `aggregate` and, in unreleased source, `update_many` functions | Adds filters to generated operations. Any other shape throws `INVALID_SCOPE`. |
-| `updateMany` | `false` or `{ updatedAt: 'fieldName' }` | Omit the set mutation and its async sibling, or stamp a read-only `DateTime` field without a set exclusion (unreleased). |
+| `scope` | Plain object with optional `find`, `get_by_id`, `aggregate` and, since 3.25.1, `update_many` functions | Adds filters to generated operations. Any other shape throws `INVALID_SCOPE`. |
+| `updateMany` | `false` or `{ updatedAt: 'fieldName' }` | Omit the set mutation and its async sibling, or stamp a read-only `DateTime` field without a set exclusion (since 3.25.1). |
 | `concurrency` | `{ mode: 'optimistic' }` | Opts an entity into managed record versions; declare before its first schema. |
 | `indexes` | `{ fields: string[], unique?: boolean }[]` | Declares PostgreSQL composite indexes over stored scalar/reference fields; MongoDB uses its model index configuration. |
 

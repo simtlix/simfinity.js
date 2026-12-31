@@ -11,9 +11,11 @@ import library from '../../package.json';
 
 This documentation covers Simfinity.js **{{ library.version }}**, for **MongoDB and PostgreSQL**. All seven packages, including the JavaScript client, are versioned together (see the [client guide](../guide/client)).
 
-## Unreleased set updates
+## Upgrade to 3.25.1
 
-**Breaking change after 3.25.0.** The unreleased [set update contract](../guide/server-side-operations#update-a-matching-set) moves configuration from the [3.25.0 schema map](https://github.com/simtlix/simfinity.js/blob/v3.25.0/docs/guide/server-side-operations.md#update-a-matching-set) to each type and field. The old fourth-argument key now raises `INVALID_SCHEMA_OPTIONS`. The `asyncMutations` option and job storage are unchanged.
+**Breaking change in a patch release.** Despite its patch version, 3.25.1 intentionally breaks compatibility with the 3.25.0 set update API ([#256](https://github.com/simtlix/simfinity.js/issues/256)). Review the generated schema and permissions before upgrading, even if you never enabled set updates.
+
+The [set update contract](../guide/server-side-operations#update-a-matching-set) moves configuration from the [3.25.0 schema map](https://github.com/simtlix/simfinity.js/blob/v3.25.0/docs/guide/server-side-operations.md#update-a-matching-set) to each type and field. The old fourth-argument key now raises `INVALID_SCHEMA_OPTIONS`. The `asyncMutations` option and job storage are unchanged.
 
 1. Migrate the restrictions before removing the map. Keep the shared restriction in `extensions.scope.find`. Move any stricter write predicate into `extensions.scope.update_many`. Mutate its empty `args` in place. A function returning a group without adding a predicate fails closed. Deleting the map alone can lose write restrictions.
 2. Review each type with a generated list and update. Eligible types now expose `updateMany<endpoint>` and, with async enabled, its `Async` sibling. To omit both, set `extensions.updateMany: false` on the type. Move a managed stamp to the type's `extensions.updateMany: { updatedAt: 'updatedAt' }`.

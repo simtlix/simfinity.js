@@ -72,7 +72,7 @@ async function scope({ type, args, operation, context }) {
 | --- | --- |
 | `type` | Registered type metadata, including `gqltype` and `model`. |
 | `args` | Mutable query arguments used to construct the validated database query plan. |
-| `operation` | `find`, `get_by_id`, `aggregate` or, [after 3.25.0](#set-updates), `update_many`. |
+| `operation` | `find`, `get_by_id`, `aggregate` or, [since 3.25.1](#set-updates), `update_many`. |
 | `context` | The application's GraphQL context. |
 
 `extensions.scope` must be a plain object, or an object with a null prototype. Each key must name one of the operations above and hold a function. Omit a key to skip its callback. Combine several restrictions inside one function.
@@ -99,7 +99,7 @@ Read scopes run after [global middleware](/guide/middleware) and modify the same
 
 ## Set updates
 
-**Breaking change after 3.25.0 (unreleased).** [Set updates](./server-side-operations#update-a-matching-set) reuse the generated list's effective filters, including `extensions.scope.find`. Remove the 3.25.0 `updateMany` option from `createSchema()`. Keep shared restrictions in `find`. Add `extensions.scope.update_many` only when writing requires a stricter filter.
+**Breaking change in 3.25.1.** [Set updates](./server-side-operations#update-a-matching-set) reuse the generated list's effective filters, including `extensions.scope.find`. [Migrate the restrictions](../resources/compatibility#upgrade-to-3-25-1) before removing the 3.25.0 `updateMany` option from `createSchema()`. Keep shared restrictions in `find`. Add `extensions.scope.update_many` only when writing requires a stricter filter.
 
 On each transaction attempt, `update_many({ type, args, operation, context, session, patch })` receives empty `args`, the active session and the frozen patch. Add at least one restriction to `args` or throw. The return value is ignored. Simfinity combines the original `where`, the effective list filters and any additional write restrictions with `AND`. If any predicate requires a join or cannot compile into the single update, the write fails. [Explicit operation permissions](./authorization#permission-resolution) are required even when a scope applies.
 
