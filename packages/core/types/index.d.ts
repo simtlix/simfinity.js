@@ -510,6 +510,8 @@ export interface MutationLimitsOptions {
 }
 
 export interface AsyncMutationOptions {
+  /** Expose bestEffort on the generated asynchronous transaction. Each independent operation owns its commit. */
+  bestEffort?: boolean;
   namespace: string;
   /** Stable, unique within the namespace and stored verbatim. Derive from trusted context, never credentials. */
   ownerKey(context: any): string | Promise<string>;
@@ -541,9 +543,19 @@ export interface MutationJob extends MutationJobKey {
   createdAt: string;
   finishedAt?: string;
   requestHash?: string;
-  results?: Array<{ operationIndex: number; operation: string; typeName: string; id: string | null }>;
+  bestEffort?: true;
+  results?: Array<{
+    operationIndex: number;
+    operation: string;
+    typeName: string;
+    id: string | null;
+    version?: number | null;
+    committed?: boolean;
+    errorCode?: string;
+  }>;
   operation: string;
-  status: 'PENDING' | 'RUNNING' | 'SUCCEEDED' | 'FAILED';
+  /** Compare the entire token on replace. Only the internal store sees the intermediate position. */
+  status: 'PENDING' | 'RUNNING' | `RUNNING:${number}` | 'SUCCEEDED' | 'PARTIAL' | 'FAILED';
   total: number;
   committed: number;
   errorCode?: string;

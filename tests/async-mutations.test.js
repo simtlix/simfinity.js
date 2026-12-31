@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { GraphQLError, GraphQLID, GraphQLObjectType, GraphQLSchema, GraphQLString, graphql } from 'graphql';
 import { expect, it, vi } from 'vitest';
-import { auth, createRuntime, SimfinityError } from '@simtlix/simfinity-core';
+import { auth, configureMutationLimits, createRuntime, SimfinityError } from '@simtlix/simfinity-core';
 import { submission } from '../packages/core/src/mutation-submission.js';
-import { createOptimisticMemoryAdapter } from './helpers/optimistic-memory-adapter.js';
+import { createOptimisticMemoryAdapter, transientError } from './helpers/optimistic-memory-adapter.js';
 
 const ownerKey = context => context.subject;
 const restore = subject => ({ subject });
@@ -522,4 +522,142 @@ it('leaves pending work unconfirmed when both the claim and the failure write ar
   expect(f.adapter.stored('Item', '1000')).toBeNull();
   expect(onError.mock.calls).toEqual([[expect.objectContaining({ jobId, phase: 'persistence', errorCode: 'MUTATION_RECEIPT_UNAVAILABLE' })]]);
   expect(JSON.stringify(onError.mock.calls)).not.toContain('private');
+});
+
+const bestEffort = { bestEffort: true, onError: vi.fn() };
+const batch = (operations, args = 'bestEffort:true') => `mutation {transactionAsync(${args} operations:[${operations}]){jobId}}`;
+const pair = '{additem:{title:"first"}},{additem:{title:"second"}}';
+const progress = async (f, jobId) => {
+  const response = await f.call(`{mutationJob(jobId:"${jobId}"){
+    status total processed committed results { operationIndex operation committed errorCode }
+  }}`);
+  expect(response.errors).toBeUndefined();
+  return response.data.mutationJob;
+};
+
+it('offers independent writes only on an explicitly enabled asynchronous transaction', async () => {
+  for (const value of [null, 'true', 1]) expect(() => fixture({ settings: { bestEffort: value } })).toThrow(/bestEffort/);
+  for (const settings of [{}, { bestEffort: false }]) {
+    const f = fixture({ settings });
+    expect((await f.call(batch(pair))).errors[0].message).toMatch(/Unknown argument "bestEffort"/);
+    expect(f.schema.getType('MutationJob').getFields().processed).toBeUndefined();
+    expect(f.schema.getType('MutationJobStatus').getValue('PARTIAL')).toBeUndefined();
+    expect(f.schema.getType('MutationJob').getFields().results.description)
+      .toBe('Top-level record operations in commit order. Set updates report counts separately.');
+    expect(f.jobs.size).toBe(0);
+  }
+  const f = fixture({ settings: bestEffort });
+  const fields = f.schema.getMutationType().getFields();
+  expect(Object.values(fields).filter(field => field.args.some(arg => arg.name === 'bestEffort'))).toEqual([fields.transactionAsync]);
+  expect((await f.call(batch(pair, 'bestEffort:null'))).errors).toBeDefined();
+  expect(f.jobs.size).toBe(0);
+});
+
+it('keeps omission and false atomic, preserves old fingerprints and rejects a changed mode', async () => {
+  const f = fixture({ settings: bestEffort, permissions: { Mutation: { updateitem: false } } });
+  const key = randomUUID();
+  const args = 'idempotencyKey:"' + key + '"';
+  const operations = '{additem:{title:"private"}},{updateitem:{id:"1000",title:"two"}}';
+  const first = await f.call(batch(operations, args));
+  const { jobId } = first.data.transactionAsync;
+  await vi.waitFor(() => expect(f.jobs.get(jobId).status).toBe('FAILED'));
+  expect(f.adapter.stored('Item', '1000')).toBeNull();
+  expect(await progress(f, jobId)).toMatchObject({ committed: 0, processed: null, results: [] });
+  const input = { operations: [{ additem: { title: 'private' } }, { updateitem: { id: '1000', title: 'two' } }] };
+  expect(f.jobs.get(jobId).requestHash).toBe(submission(key, { namespace: 'unit', ownerKey: actor.subject }, 'transaction', input).requestHash);
+  expect(await f.call(batch(operations, args + ',bestEffort:false'))).toEqual(first);
+  expect((await f.call(batch(operations, args + ',bestEffort:true'))).errors[0].extensions.code).toBe('IDEMPOTENCY_CONFLICT');
+});
+
+it('validates the original operation count and cross-operation references before accepting any independent write', async () => {
+  const f = fixture({ settings: bestEffort });
+  configureMutationLimits({ maxTransactionOperations: 1 });
+  try {
+    expect((await f.call(batch(pair))).errors[0].extensions.code).toBe('TRANSACTION_OPERATIONS_EXCEEDED');
+  } finally { configureMutationLimits({}); }
+  const ref = '{additem:{title:"ok"}},{updateitem:{id:"$0",title:"bad"}}';
+  expect((await f.call(batch(ref))).errors[0].extensions.code).toBe('INVALID_OPERATION_REFERENCE');
+  expect(f.jobs.size).toBe(0);
+  expect(f.adapter.stored('Item', '1000')).toBeNull();
+  const atomic = await f.call(batch(ref, 'bestEffort:false'));
+  await vi.waitFor(() => expect(f.jobs.get(atomic.data.transactionAsync.jobId).status).toBe('SUCCEEDED'));
+});
+
+it('refreshes the owner per step, checks the full submission and the actual singleton, and disposes failed contexts', async () => {
+  let attempt = 0;
+  const context = subject => ({ subject: ++attempt === 2 ? 'someone else' : subject, attempt });
+  const dispose = vi.fn();
+  const asyncRule = vi.fn((p, args) => args.bestEffort && args.operations.length === 3);
+  const syncRule = vi.fn((p, args) => args.operations.length === 1 && !('bestEffort' in args));
+  const settings = { ...bestEffort, onError: vi.fn() };
+  const f = fixture({ context, dispose, settings, permissions: { Mutation: { transaction: syncRule, transactionAsync: asyncRule } } });
+  const submit = batch(pair + ',{additem:{title:"last"}}', `bestEffort:true,idempotencyKey:"${randomUUID()}"`);
+  const [first, duplicate] = await Promise.all([f.call(submit), f.call(submit)]);
+  expect(duplicate).toEqual(first);
+  const { jobId } = first.data.transactionAsync;
+  await vi.waitFor(() => expect(dispose).toHaveBeenCalledTimes(3));
+  expect(asyncRule).toHaveBeenCalledTimes(4);
+  expect(syncRule).toHaveBeenCalledTimes(2);
+  expect(await progress(f, jobId)).toMatchObject({
+    status: 'PARTIAL', processed: 3, committed: 2,
+    results: [
+      { operationIndex: 0, committed: true, errorCode: null },
+      { operationIndex: 1, committed: false, errorCode: 'FORBIDDEN' },
+      { operationIndex: 2, committed: true, errorCode: null },
+    ],
+  });
+  expect(settings.onError.mock.calls).toEqual([[{ jobId, operation: 'transaction', operationIndex: 1, phase: 'execute', errorCode: 'FORBIDDEN' }]]);
+  expect(JSON.stringify([...f.jobs.values()])).not.toMatch(/secret|first|second|last|someone else/);
+});
+
+it('cannot split an atomic-only grant into two individually forbidden operations', async () => {
+  const f = fixture({ settings: bestEffort, permissions: { Mutation: { transaction: (p, args) => args.operations.length === 2 } } });
+  const { jobId } = (await f.call(batch(pair))).data.transactionAsync;
+  await vi.waitFor(() => expect(f.jobs.get(jobId).status).toBe('FAILED'));
+  expect((await progress(f, jobId)).results.map(r => r.errorCode)).toEqual(['FORBIDDEN', 'FORBIDDEN']);
+  expect(f.adapter.stored('Item', '1000')).toBeNull();
+});
+
+it('counts a missing delete as processed, retries only its own operation and keeps application errors private', async () => {
+  const calls = [];
+  const f = fixture({ settings: bestEffort, hooks: {
+    onSaved({ title }) {
+      calls.push(title);
+      if (calls.length === 2) throw transientError();
+      if (title === 'bad') throw Object.assign(new Error('sensitive'), { operationIndex: 0 });
+    },
+  } });
+  const { jobId } = (await f.call(batch(pair + ',{deleteitem:{id:"999"}},{additem:{title:"bad"}}'))).data.transactionAsync;
+  await vi.waitFor(() => expect(f.jobs.get(jobId).status).toBe('PARTIAL'));
+  expect(calls).toEqual(['first', 'second', 'second', 'bad']);
+  expect(await progress(f, jobId)).toMatchObject({
+    committed: 2, processed: 4, results: [
+      { operationIndex: 0, committed: true }, { operationIndex: 1, committed: true },
+      { operationIndex: 2, committed: false, errorCode: null },
+      { operationIndex: 3, committed: false, errorCode: 'MUTATION_FAILED' },
+    ],
+  });
+  expect(JSON.stringify([...f.jobs.values()])).not.toContain('sensitive');
+});
+
+it('recovers an existing independent receipt if limits changed after the response was lost', async () => {
+  const f = fixture({ settings: bestEffort });
+  const args = `bestEffort:true, idempotencyKey:"${randomUUID()}"`;
+  const first = await f.call(batch(pair, args));
+  await vi.waitFor(() => expect(f.jobs.get(first.data.transactionAsync.jobId).status).toBe('SUCCEEDED'));
+  configureMutationLimits({ maxTransactionOperations: 1 });
+  try {
+    expect(await f.call(batch(pair, args))).toEqual(first);
+    expect((await f.call(batch(pair.replace('first', 'different'), args))).errors[0].extensions.code).toBe('IDEMPOTENCY_CONFLICT');
+    expect((await f.call(batch(pair, `bestEffort:true, idempotencyKey:"${randomUUID()}"`))).errors[0].extensions.code)
+      .toBe('TRANSACTION_OPERATIONS_EXCEEDED');
+    expect(f.jobs.size).toBe(1);
+  } finally { configureMutationLimits({}); }
+});
+
+it('requires a generated transaction when opting into independent batches', () => {
+  const api = createRuntime(createOptimisticMemoryAdapter());
+  expect(() => api.createSchema(null, null, null, {
+    asyncMutations: { namespace: 'unit', context: restore, ownerKey, bestEffort: true },
+  })).toThrow(/bestEffort requires a transaction/);
 });

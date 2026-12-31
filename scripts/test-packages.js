@@ -2465,6 +2465,13 @@ api.createSchema(null, null, null, { includedCustomQueries: [1] });
 api.createSchema(null, null, null, { includedCustomQuery: ['withInput'] });
 const transactionType = new GraphQLObjectType({ name: 'TransactionItem', fields: { text: { type: GraphQLString } } });
 api.createSchema(null, null, null, { transaction: { types: [transactionType] } });
+api.createSchema(null, null, null, {
+  transaction: { types: [transactionType] },
+  asyncMutations: { namespace: 'catalog', bestEffort: true, ownerKey: () => 'single', context: () => ({}) },
+});
+const batchOption: Equals<AsyncMutationOptions['bestEffort'], boolean | undefined> = true;
+const stepStatus: import('@simtlix/simfinity-core').MutationJob['status'] = 'RUNNING:2';
+void [batchOption, stepStatus];
 api.createSchema(null, null, null, { includedCustomQueries: [], transaction: { name: 'batch', types: [transactionType] } });
 api.createSchema(null, null, null, { transaction: null });
 // @ts-expect-error A transaction lists GraphQL object types, not their names.

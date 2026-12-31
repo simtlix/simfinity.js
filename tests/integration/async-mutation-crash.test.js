@@ -96,20 +96,33 @@ describe.each([['mongodb', mongo], ['postgres', postgres]])('async mutation proc
     ['before execution', 'PENDING', 0],
     ['before commit', 'UNKNOWN', null],
     ['after commit', 'SUCCEEDED', 1],
+    ['batch before commit', 'UNKNOWN', 1],
+    ['batch after commit', 'UNKNOWN', 2],
   ])('recovers the original job by key without replay after SIGKILL %s', async (stage, status, committed) => {
     const namespace = 'crash_' + randomUUID().replaceAll('-', '');
     const key = randomUUID();
+    const bestEffort = stage.startsWith('batch ');
     let reader;
     try {
       const writer = await crash([engine, namespace, stage, key]);
       let first;
       try {
         expect(writer.jobId).toBeTruthy();
-        expect(writer.saved).toBe(stage === 'before execution' ? 0 : 1);
-        reader = start([engine, namespace, 'read', key, writer.jobId]);
+        expect(writer.saved).toBe(bestEffort ? 2 : stage === 'before execution' ? 0 : 1);
+        reader = start([engine, namespace, bestEffort ? 'batch read' : 'read', key, writer.jobId]);
         ({ first } = await reader.first);
-        expect(first.mutationJob).toMatchObject({ jobId: writer.jobId, status, total: 1, committed });
-        expect(first.items).toEqual(committed === 1 ? [{ title: 'once' }] : []);
+        expect(first.mutationJob).toMatchObject({ jobId: writer.jobId, status, total: bestEffort ? 3 : 1, committed });
+        if (bestEffort) {
+          // The writer crashed either side of the second commit. Only
+          // confirmed rows and their indexed receipts survive together.
+          expect(first.items.map(item => item.title)).toEqual(['first', 'second'].slice(0, committed));
+          expect(first.mutationJob.processed).toBe(committed);
+          expect(first.mutationJob.results).toEqual(first.items.map(({ id }, operationIndex) => ({
+            operationIndex, operation: 'additem', committed: true, errorCode: null, id,
+          })));
+        } else {
+          expect(first.items).toEqual(committed === 1 ? [{ title: 'once' }] : []);
+        }
       } finally {
         // A killed Mongo writer can retain locks until transaction expiry.
         // Observe the cold read first, then release just that session before retrying.
