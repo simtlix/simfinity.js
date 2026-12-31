@@ -27,6 +27,14 @@ const matches = (header, etag) => {
 };
 const envelope = (message, code) => JSON.stringify({ errors: [{ message, extensions: { code } }] });
 
+// Preserve host-selected schema and CORS headers, including on 304 responses.
+const gatedVary = (res) => {
+  const fields = String(res.getHeader?.('Vary') ?? '').split(',').map(field => field.trim()).filter(Boolean);
+  if (fields.includes('*')) return '*';
+  const present = fields.map(field => field.toLowerCase());
+  return [...fields, ...['Authorization', 'Cookie'].filter(field => !present.includes(field.toLowerCase()))].join(', ');
+};
+
 /** A separately mounted, immutable descriptor. Authorization runs on HEAD and cache hits too. */
 export const createClientDescriptorHandler = (schema, options) => {
   const { authorize, context, onError } = readOptions(options);
@@ -52,7 +60,7 @@ export const createClientDescriptorHandler = (schema, options) => {
         if (allowed !== true && allowed !== undefined) throw new SimfinityError('Access denied', 'FORBIDDEN', 403);
       }
       res.setHeader('Cache-Control', gated ? 'private, no-cache' : 'no-cache');
-      if (gated) res.setHeader('Vary', 'Authorization, Cookie');
+      if (gated) res.setHeader('Vary', gatedVary(res));
       res.setHeader('ETag', etag);
       if (matches(req.headers['if-none-match'], etag)) {
         res.statusCode = 304;

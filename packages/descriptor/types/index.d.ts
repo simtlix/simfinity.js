@@ -86,6 +86,8 @@ export interface DescriptorResponse {
   readonly headersSent?: boolean;
   readonly writableEnded?: boolean;
   readonly destroyed?: boolean;
+  /** Expose existing Vary selectors when wrapping a Node/Express response. */
+  getHeader?(name: string): string | number | readonly string[] | undefined;
   setHeader(name: string, value: string): unknown;
   removeHeader(name: string): void;
   end(body?: string): unknown;

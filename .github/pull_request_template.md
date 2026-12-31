@@ -25,3 +25,4 @@ Report relevant skips or unavailable checks and documentation updates. -->
 
 - [ ] The linked issue explains the need and covers this PR's current scope.
 - [ ] The motivation, relevant compatibility effects and validation are described above.
+- [ ] For new capabilities, the public surface checklist in `docs/resources/contributing.md` is covered, including evidence and intentional exceptions.

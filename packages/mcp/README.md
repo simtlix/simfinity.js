@@ -9,7 +9,7 @@
 
 **MCP tools for AI agents, generated from a [Simfinity.js](https://simtlix.github.io/simfinity.js/) GraphQL schema.** Each eligible root query and mutation becomes a tool with a generated input schema and description. Tools run through GraphQL, so your authorization, scopes and validation still apply. It is database-independent and works with MongoDB and PostgreSQL schemas alike.
 
-Since 3.25.0, generated asynchronous submissions, `mutationJob` and scoped set updates stay GraphQL-only. Version 3.25.1 generates eligible set roots automatically. Upgrade remote MCP servers before upgrading the runtime or use an explicit allowlist of existing tools.
+Generated jobs and scoped set updates remain hidden by default. The [opt-in tools](#publish-native-jobs-and-set-updates) are available in source after 3.26.0. Upgrade remote MCP servers together with the runtime or use an explicit allowlist of existing tools.
 
 **[Documentation](https://simtlix.github.io/simfinity.js/)** ·
 **[MCP guide](https://simtlix.github.io/simfinity.js/guide/mcp.html)** ·
@@ -66,6 +66,51 @@ const server = await createMCPServer(schema);
 // Connect an SDK transport, then close the server during application shutdown.
 await server.close();
 ```
+
+## Publish native jobs and set updates
+
+Enable only the capabilities your server should expose. Each switch requires literal `true`. The catalog uses the active GraphQL field names, arguments, defaults and result types.
+
+| Generated field | Required switches |
+| --- | --- |
+| Async CRUD and state actions, `mutationJob` | `asyncMutationTools` |
+| Async transaction, including `bestEffort` when configured | `asyncMutationTools` and `transactionTools` |
+| Scoped set update | `updateManyTools` |
+| Async scoped set update | `updateManyTools` and `asyncMutationTools` |
+
+For example, expose just an asynchronous batch and its receipt. This example assumes a schema with a transaction named `saveBooks`, best-effort support, and the native auth plugin already installed. The host supplies the authenticated context for each call.
+
+```javascript
+import { randomUUID } from 'node:crypto';
+import { generateMCPTools } from '@simtlix/simfinity-mcp';
+
+const { callTool } = generateMCPTools(schema, {
+  asyncMutationTools: true,
+  transactionTools: true,
+  include: ['saveBooksAsync', 'mutationJob'],
+  context: extra => authenticatedContext(extra),
+});
+
+const submission = {
+  idempotencyKey: randomUUID(),
+  bestEffort: true,
+  operations: [{ addbook: { title: 'One' } }, { addbook: { title: 'Two' } }],
+};
+const acknowledgement = await callTool('saveBooksAsync', submission, requestExtra);
+if (!acknowledgement.isError) {
+  const { jobId } = acknowledgement.structuredContent.saveBooksAsync;
+  const receipt = await callTool('mutationJob', { jobId }, requestExtra);
+  if (!receipt.isError) console.log(receipt.structuredContent.mutationJob?.status);
+}
+```
+
+A handle confirms admission only. Retain the UUIDv4 and arguments before sending. Recover a lost acknowledgement with the same key and identical submission while the receipt is retained. MCP never retries a mutation automatically. Omit `bestEffort` for an atomic batch. For independent operations read status and results by `operationIndex`. A later read can hide IDs and versions when permissions change.
+
+Use `include` to allowlist the published names. Excluding an underlying write also excludes its async form. Excluding an ordinary update hides both set forms. A transaction honors exclusions of its operation keys, and an async transaction also honors exclusions of their async siblings. Type filters on async tools cover nested collection writes. Any type filter suppresses the cross-type `mutationJob` query. To publish this query separately use a name allowlist with the same native authorization.
+
+The GraphQL server still checks owner, current grants and scope. Set updates require explicit native grants. In remote mode supply the caller's authenticated request headers through `execution.headers`. Generate tools from the corresponding schema, preserving descriptions and using `getIntrospectionQuery({ oneOf: true })` for rebuilt transaction schemas. Replace the catalog when the host switches schema and explicitly list tools again from a stateless client.
+
+Async submissions and set updates preserve the small `jobId` or count acknowledgement even under a one-byte `limits.maxResultBytes`. They reject selection overrides. A missing or malformed acknowledgement produces `MCP_INVALID_RESPONSE` with unknown outcome. Oversized receipt reads and native write errors produce `MCP_RESULT_TOO_LARGE` and may include `extensions.causeCode` or a partial `extensions.acknowledgement`. To read a large job, raise the limit or configure a smaller `mutationJob` selection.
 
 ## Documentation
 

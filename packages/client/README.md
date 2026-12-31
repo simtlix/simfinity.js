@@ -400,6 +400,33 @@ await client.transition('season', 'activate', seasonId, { extraField: 'value' },
 
 ---
 
+### Native jobs and scoped set updates
+
+**In source after 3.26.0.** Use the generated GraphQL operations on a server that exposes them. Initialize the client with the active schema's descriptor or standard or extended introspection. Repeat `await client.init()` after changing the schema selected by request headers. For an inline descriptor, create a client with the new document. Discovery describes available operations. The server checks authorization on every request.
+
+```javascript
+const idempotencyKey = crypto.randomUUID();
+const operations = [{ addstar: { name: 'Anna' } }, { addstar: { name: 'Jo' } }];
+const { jobId } = await client.transactionAsync(operations, { idempotencyKey });
+const progress = await client.mutationJob(jobId, 'status total committed');
+const receipt = await client.mutationJob(jobId);
+```
+
+An async call returns `{ jobId }` on admission. Read the receipt to learn what committed. If the acknowledgement is lost, submit the same operation and inputs with the **same** UUIDv4 while the server retains the receipt. Omitting the key creates a new job on each submission. The client never retries or polls automatically.
+
+| Call | Contract |
+|---|---|
+| `addAsync(type, input, options?)` and `updateAsync(type, id, input, options?)` | Accept `idempotencyKey` and the usual transformation options. Include the required managed version on protected updates. |
+| `deleteAsync(type, id, options?)` | Pass `{ version, idempotencyKey }` for a protected delete. |
+| `transitionAsync(type, action, id, input?, options?)` | Put a required version in the input and the key in the options. |
+| `transactionAsync(operations, options?)` | Discovers the configured transaction. Optional `name` identifies the synchronous root. Execution is atomic by default. Set `bestEffort: true` only for independent rows on a schema that advertises it. |
+| `updateMany(type, where, patch)` and `updateManyAsync(type, where, patch, options?)` | Supply a filter group and the exact patch fields allowed by the schema. The synchronous call returns `{ matchedCount, modifiedCount }`. An async call accepts `idempotencyKey` and returns a handle. |
+| `mutationJob(jobId, fields?)` | Reads once. An unknown or inaccessible job can return null. The default selection includes available scalar fields and row results. For inexpensive polling, select only the progress fields your account may read. |
+
+Every submission supports `options.idempotencyKey`. For a best-effort batch, use each result's `operationIndex` to identify its row, including failures. IDs and committed versions can be null under current visibility rules. See [server-side operations](https://simtlix.github.io/simfinity.js/guide/server-side-operations.html#asynchronous-native-mutations) for grants, partial success and recovery.
+
+---
+
 ### Custom Mutations
 
 ```js

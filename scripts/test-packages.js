@@ -911,6 +911,7 @@ const mongoSource = `import assert from 'node:assert/strict';
   }`;
 
 const mcpSource = `import assert from 'node:assert/strict';
+  import { auth, createRuntime } from '@simtlix/simfinity-core';
   import {
     createMCPServer,
     generateMCPTools,
@@ -941,6 +942,27 @@ const mcpSource = `import assert from 'node:assert/strict';
   );
   const compact = await generateMCPTools(schema, { textFormat: 'compact', nestedCollections: 'none' }).callTool('greeting');
   assert.equal(compact.content[0].text, '{"greeting":"hello"}');
+  const runtime = createRuntime({
+    createModel: () => ({}),
+    mutationJobs: () => ({ create() {}, get: () => null, replace() {} }),
+    updateMany() {},
+  });
+  runtime.connect(null, new GraphQLObjectType({
+    name: 'PackedBook', fields: { id: { type: GraphQLString }, title: { type: GraphQLString } },
+  }), 'book', 'books');
+  const jobs = runtime.createSchema(null, null, null, {
+    asyncMutations: { namespace: 'packed', ownerKey: () => 'one', context: () => ({}) },
+  });
+  assert.equal(generateMCPTools(jobs).tools.some(tool => tool.name === 'addbookAsync'), false);
+  const exposed = generateMCPTools(jobs, {
+    asyncMutationTools: true, updateManyTools: true,
+    schemaPlugins: [auth.createAuthPlugin({}, { defaultPolicy: 'ALLOW' })],
+  });
+  for (const name of ['mutationJob', 'addbookAsync', 'updateManybook', 'updateManybookAsync']) {
+    assert.ok(exposed.tools.find(tool => tool.name === name)?.outputSchema);
+  }
+  const missing = await exposed.callTool('mutationJob', { jobId: '00000000-0000-4000-8000-000000000001' });
+  assert.equal(missing.structuredContent.mutationJob, null);
   // The transaction tool is an opt-in boolean (#151): a schema without the field publishes the same tools with it on.
   assert.deepEqual(generateMCPTools(schema, { transactionTools: true }).tools.map((tool) => tool.name), ['greeting']);
   for (const options of [{ textFormat: 'json' }, { nestedCollections: 'bounded' }, { toolOverrides: { greeting: { nestedCollections: 'some' } } }, { transactionTools: 'yes' }]) {
@@ -2231,7 +2253,11 @@ const politeRetry = createHTTPMCPHandler(schema, {
   },
 });
 // The transaction tool is an opt-in boolean or null (#151).
-const transactional: GeneratedMCPTools = generateMCPTools(schema, { transactionTools: true });
+const transactional: GeneratedMCPTools = generateMCPTools(schema, {
+  transactionTools: true, asyncMutationTools: true, updateManyTools: false,
+});
+// @ts-expect-error Publication options require booleans.
+generateMCPTools(schema, { asyncMutationTools: 'yes' });
 generateMCPTools(schema, { transactionTools: null });
 createHTTPMCPHandler(schema, { transactionTools: false });
 // @ts-expect-error transactionTools is a boolean or null.
@@ -2686,6 +2712,7 @@ createClientDescriptorHandler(schema, {});
 createClientDescriptorHandler(schema, { authorize: 'public', cacheControl: 'public' });
 declare const request: Descriptor.DescriptorRequest;
 declare const response: Descriptor.DescriptorResponse;
+void response.getHeader?.('Vary');
 void handler(request, response);
 void [keys, version, name, usage, relation, machine, operation, transactionOperation, nativeOperations, sourceRoot, input, type, isOneOf, options];`;
 
@@ -2825,7 +2852,10 @@ const descriptor = { formatVersion: 1, roots: { query: 'Query', mutation: null }
  Item: { kind: 'entity', endpoints: { list: 'items' }, fields: [{ name: 'id', type: 'ID', kind: 'scalar' }, { name: 'name', type: 'String', kind: 'scalar' }] },
 }, operations: { query: { items: { operation: 'list', type: 'Item', args: [], returns: '[Item]' } }, mutation: {} } };
 const client = new SimfinityClient('/graphql', { descriptor, fetch: async () => new Response(JSON.stringify({ data: { items: [{ id: 'opaque', name: 'packed' }] } })) });
-await client.init(); assert.deepEqual(await client.find('Item').fields('id name').exec(), [{ id: 'opaque', name: 'packed' }]);`,
+await client.init(); assert.deepEqual(await client.find('Item').fields('id name').exec(), [{ id: 'opaque', name: 'packed' }]);
+await assert.rejects(client.addAsync('Item', { name: 'disabled' }), /mutation/i);
+await assert.rejects(client.updateMany('Item', {}, {}), /updateMany/);
+await assert.rejects(client.mutationJob('unknown'), /mutationJob/);`,
     types: `import SimfinityClient, { type SimfinityClientOptions, type FilterGroup, type ClientDescriptorDocument } from '@simtlix/simfinity-js-client';
 const options: SimfinityClientOptions = { fetch: globalThis.fetch, prepareHeaders: async (headers) => { headers.Authorization = 'Bearer test'; } };
 const client = new SimfinityClient('/graphql', options);
@@ -2840,6 +2870,18 @@ void client.transformCollectionDelta('line', { deleted: [{ id: 'opaque', version
 void client.update('booking', 'id', { version: 1 }, 'id version', { transform: true });
 void client.delete('booking', 'id', 'id', { version: 1 });
 void client.transaction([{ addbooking: {} }]);
+const jobOptions = { idempotencyKey: '00000000-0000-4000-8000-000000000001' };
+void client.addAsync('booking', {}, jobOptions);
+void client.updateAsync('booking', 'id', { version: 1 }, jobOptions);
+void client.deleteAsync('booking', 'id', { version: 2, ...jobOptions });
+void client.transitionAsync('booking', 'close', 'id', { version: 3 }, jobOptions);
+void client.updateMany('booking', group, { note: 'ok' }).then(result => result.matchedCount.toFixed());
+void client.updateManyAsync('booking', group, { note: 'ok' }, jobOptions);
+const handle: Promise<import('@simtlix/simfinity-js-client').MutationJobHandle> =
+  client.transactionAsync([{ addbooking: {} }], { name: 'saveBookings', bestEffort: true, ...jobOptions });
+void handle.then(({ jobId }) => client.mutationJob(jobId)).then(job => job?.results[0]?.version?.toFixed());
+// @ts-expect-error Independent commits require a boolean.
+client.transactionAsync([], { bestEffort: 'true' });
 void client.findView('upcoming', { date: '2026-10-30' });
 declare const descriptor: ClientDescriptorDocument; new SimfinityClient('/graphql', { descriptor });
 void descriptor.types.Named.possibleTypes; void descriptor.types.Person.stateMachine?.actions;

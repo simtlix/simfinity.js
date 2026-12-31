@@ -222,20 +222,39 @@ An explicit selection omits that tool's generated `outputSchema`, because the ge
 
 See the [MCP reference](/reference/mcp) for all options, remote execution, middleware, and error behavior.
 
-## GraphQL-only operations
+<a id="graphql-only-operations"></a>
 
-Since 3.25.0, enabling [asynchronous mutations](./server-side-operations#asynchronous-native-mutations)
-or [scoped set updates](./server-side-operations#update-a-matching-set) leaves the MCP catalog unchanged.
-The generator omits the generated `Async` siblings, `mutationJob` and `updateMany` fields, even with
-an explicit `include`, a tool prefix or `transactionTools: true`. The latter can still publish the
-synchronous transaction under its [usual rules](#transaction-tool). A job handle or set result alone
-does not identify the entities or operations that a tool filter must protect.
+## Native jobs and set updates
 
-On a schema rebuilt from SDL or introspection, the generator recognizes these fields by their
-generated names and signatures even when descriptions are unavailable. Custom fields that only
-share a prefix or suffix remain eligible. An application field with an indistinguishable signature
-may also be omitted on a rebuild. If you rename generated fields or types when rebuilding a schema,
-use a reviewed allowlist. In the [3.25.1 contract](../resources/compatibility#upgrade-to-3-25-1), eligible types automatically expose set roots and generated result types can gain numeric suffixes on collision. Upgrade remote MCP processes **before** the runtime or limit them to an explicit list of existing tools. Older versions can expose the new operations as custom tools.
+**In source after 3.26.0.** Existing configurations continue to omit native jobs and set writes, including configurations with `transactionTools: true`. Enable only the operations the host intends to publish. This example assumes a schema with [independent transactions](./server-side-operations#commit-independent-operations), a transaction named `saveBooks` and native authorization already installed.
+
+```javascript
+import { generateMCPTools } from '@simtlix/simfinity-mcp';
+
+const { callTool } = generateMCPTools(schema, {
+  context: () => authenticatedContext(),
+  asyncMutationTools: true,
+  transactionTools: true,
+  include: ['saveBooksAsync', 'mutationJob'],
+});
+const args = {
+  operations: [{ addbook: { title: 'North' } }, { addbook: { title: 'South' } }],
+  idempotencyKey: crypto.randomUUID(),
+  bestEffort: true,
+};
+const accepted = await callTool('saveBooksAsync', args);
+if (accepted.isError) throw new Error(accepted.content[0].text);
+const { jobId } = accepted.structuredContent.saveBooksAsync;
+const progress = await callTool('mutationJob', { jobId });
+```
+
+Keep the original UUIDv4 and request until acknowledged. If transport fails, the same owner can recover admission by submitting identical arguments with that same key while the receipt exists. A new key may duplicate writes. A handle confirms admission only. Read status and match independent outcomes by `operationIndex`. Check for `PARTIAL`, per-row errors, gaps, hidden IDs and unknown outcomes. Omit `bestEffort` for an atomic transaction.
+
+For [scoped set writes](./server-side-operations#update-a-matching-set), enable `updateManyTools: true` and review the tool allowlist. `updateManybook` takes `where` and `patch`. Its async sibling also requires `asyncMutationTools: true`. Both require the exact server grants. Refresh lists after completion. See [publication filters and result limits](../reference/mcp#native-jobs-and-set-updates).
+
+Use a fresh application context in-process, or send the authenticated request to the matching GraphQL service in [remote mode](../reference/mcp#execution-and-context). Keep credentials out of tool arguments. The server checks access at admission, rebuilds current authority at execution and scopes receipt visibility on each read. Tool discovery cannot grant access.
+
+**When the schema changes**, rebuild the MCP handler with the same schema used by GraphQL and the [descriptor](../reference/client-descriptor#mount-the-http-handler). The HTTP handler is stateless. Clients must explicitly request `tools/list` again to refresh names and validators, even at an unchanged URL. Refresh the [JS client](./client#native-jobs-and-set-updates) before using it with that variant.
 
 ## Transaction tool
 

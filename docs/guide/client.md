@@ -6,7 +6,7 @@ description: Browser and Node HTTP client with schema metadata, queries and mana
 # JavaScript client
 
 ::: tip Available since 3.19.0
-`@simtlix/simfinity-js-client` is maintained at `packages/client` and follows the aligned Simfinity release version. Version 3.19.0 adds the APIs on this page while preserving existing valid 1.1 JavaScript calls.
+`@simtlix/simfinity-js-client` is maintained at `packages/client` and follows the aligned Simfinity release version. Version 3.19.0 introduced the aligned package while preserving existing valid 1.1 JavaScript calls.
 :::
 
 ```sh
@@ -121,6 +121,36 @@ const results = await client.transaction([
 ```
 
 The descriptor supplies the exact transaction name. In introspection mode pass the configured name as the third argument: `{ name: 'saveOrders' }`. `$K` and `$$K` strings pass unchanged to the server; versions remain explicit. Results stay in operation order. Failures preserve `extensions.operationIndex` and `extensions.operation`. The server owns authorization, reference resolution, atomicity and retries; the HTTP client does not retry writes or uncertain transport failures.
+
+## Native jobs and set updates
+
+**In source after 3.26.0.** Use the type name from the active schema. Prefer its descriptor for authoritative operation categories and source names. Standard and extended introspection can identify generated signatures when the original names and descriptions are available. The introspected registry keeps the legacy categories for these operations. A missing capability fails locally. The helpers never fall back to a synchronous write.
+
+```javascript
+// Example schema with a transaction named saveOrders and independent commits enabled.
+const operations = [
+  { addorder: { name: 'First' } },
+  { addorder: { name: 'Second' } },
+];
+const options = { name: 'saveOrders', bestEffort: true, idempotencyKey: crypto.randomUUID() };
+const { jobId } = await client.transactionAsync(operations, options);
+const progress = await client.mutationJob(jobId, 'status processed total committed');
+const receipt = await client.mutationJob(jobId); // One read, including available row outcomes.
+```
+
+A handle confirms admission. Save the UUIDv4 before submitting and keep the same operation, input, mode and key to recover a lost acknowledgement under the same owner while the receipt exists. A new key can repeat the write. The client never retries automatically. [Atomic transactions](./server-side-operations#asynchronous-native-mutations) remain the default. Use [best effort](./server-side-operations#commit-independent-operations) only for independent operations on schemas advertising the argument.
+
+| Method | Contract |
+| --- | --- |
+| `addAsync(type, input, options?)`, `updateAsync(type, id, input, options?)` | Return `{ jobId }`. The usual transformation options apply. Supply the version in a protected update input. |
+| `deleteAsync(type, id, options?)`, `transitionAsync(type, action, id, input?, options?)` | Pass a protected version in the delete options or transition input. |
+| `transactionAsync(operations, options?)` | Uses the generated transaction. Optional `name` is the synchronous root. All submission options accept `idempotencyKey`. |
+| `updateMany(type, where, patch)`, `updateManyAsync(type, where, patch, options?)` | Use the [scoped set](./server-side-operations#update-a-matching-set) filter and patch input. The synchronous result has `matchedCount` and `modifiedCount`. The async version returns a handle. |
+| `mutationJob(jobId, fields?)` | Read once. A missing or inaccessible receipt may be null. Omit `fields` for the available scalar and row fields or narrow the selection to permitted fields. |
+
+Inspect `status`, `errorCode` and `results` even after a successful HTTP response. For `PARTIAL`, match rows by `operationIndex`. Distributed workers can finish out of order. IDs and committed revisions can become hidden as permissions or visibility change. Reconcile uncertain outcomes before submitting more writes. Refresh the scoped list after a successful set update.
+
+After switching the active schema, await a successful `init()` against the new descriptor endpoint or introspection before making calls. Discard old builders. For a supplied descriptor document, instantiate a new client with its replacement. Never use retained metadata after a failed switch.
 
 ## Package policy and migration
 

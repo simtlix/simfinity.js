@@ -92,7 +92,7 @@ Validating MCP clients, including the SDK `Client`, check `structuredContent` ag
 
 Input and output differ for these scalars: an input `Time` argument still advertises `format: 'time'`, while the output carries whatever `serialize` returns, often an ISO instant. A host that validates input formats can reject a value an agent copies from one tool's output into another tool's input. On MongoDB these scalars are stored in `Date` paths, so a value such as `'14:30:00Z'` that matches the `time` format fails the generated write with a cast error instead of being stored.
 
-Next to the root field, the output schema declares the optional keys MCP adds to results: `totalCount` on list tools with a `pagination` argument, and `truncated` on mutation tools when `limits.maxResultBytes` is set at setup. The key is `__totalCount` or `__truncated` when the root field itself has that name; GraphQL reserves the `__` prefix, so no root field can collide with it. See [results and errors](#results-and-errors).
+Next to the root field, the output schema declares the optional keys MCP adds to results: `totalCount` on list tools with a `pagination` argument, and `truncated` on ordinary mutation tools when `limits.maxResultBytes` is set at setup. The key is `__totalCount` or `__truncated` when the root field itself has that name; GraphQL reserves the `__` prefix, so no root field can collide with it. See [results and errors](#results-and-errors).
 
 ## Generation options
 
@@ -105,6 +105,8 @@ Next to the root field, the output schema declares the optional keys MCP adds to
 | `nestedCollections` | `'all'` | `'none'` leaves nested collections, object list fields with a `pagination` argument such as non-embedded one-to-many relations, out of every generated selection and output schema. A tool's `toolOverrides` value wins. Other values throw `MCP_INVALID_OPTIONS` at setup. |
 | `includeId` | Ignored | Deprecated; it never changed the generated selection. Every scalar or enum field without required arguments, `id` included, is selected, except that virtual fields without `mcp: 'select'` are left out below a list position, as [virtual field tools](#virtual-field-tools) describes; an object type with none selects `__typename`. |
 | `toolOverrides` | `{}` | Per-tool title, description, annotations, selection depth, nested collections, or explicit selection. |
+| `asyncMutationTools` | `false` | Opt into [generated submissions and receipt reads](#native-jobs-and-set-updates). |
+| `updateManyTools` | `false` | Opt into [set writes](#native-jobs-and-set-updates). |
 | `transactionTools` | `false` | Since 3.16.0, `true` publishes the schema's generated [transaction field](#transaction-tool) as one tool. `undefined`, `null` and `false` leave it, and any mutation shaped like it, unpublished. Other values throw `MCP_INVALID_OPTIONS` at setup. |
 | `limits` | Unset | Pagination and serialized result-size controls, validated at setup. |
 | `textFormat` | `'pretty'` | JSON format of the text content block of results: `'pretty'`, indented by two spaces, or `'compact'`. `maxResultBytes` measures that text. Other values throw `MCP_INVALID_OPTIONS` at setup. |
@@ -149,6 +151,8 @@ Every tool has `title` and `openWorldHint: false`. The behavioral hints depend o
 | Update | `readOnlyHint: false`; protected updates have `idempotentHint: true`; unprotected updates have `idempotentHint: false` when their input can insert collection items, otherwise `true` |
 | Delete | `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: true` |
 | State-machine action and custom mutation | `readOnlyHint: false` |
+| Mutation receipt | `readOnlyHint: true` |
+| Async submission or set write | `readOnlyHint: false`, `idempotentHint: false`, `destructiveHint: true` except for an async create |
 | Transaction tool | `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false`, always |
 
 `idempotentHint` describes the stored data only. A repeated call runs tool middleware, Simfinity middleware and controller hooks again. An update input can carry items to insert through an `added` list, as the generated input of a non-embedded one-to-many collection does at any depth, including `updated[].<collection>.added`; every repeat inserts those items again, so unprotected updates of this shape are not idempotent. Protected updates keep `idempotentHint: true` even with `added` items, because a repeat with the same version cannot apply another revision; protected deletes also keep the hint. Embedded lists, which an update replaces as a whole, and single references keep the hint, and so does a collection without `added`, which Simfinity leaves out when the child has no writable field besides its back-reference. A repeated delete deletes nothing more, but it still calls the controller's `onDelete` hook, with `null` because the record no longer exists, so `onDelete` hooks must tolerate `null`.
@@ -198,6 +202,25 @@ Per-field tools come after every root query and mutation tool, so a name collisi
 A field argument named `id` would clash with the tool's own `id`, so it throws `MCP_INVALID_OPTIONS` at setup when the tool would be published, that is when `mcp` is not `false`, the tool is not excluded and its name is not already taken: `The virtual field Barbershop.busyRanges has an argument named id, which its MCP tool "barbershop_busyRanges" takes for the Barbershop id. Rename the argument, set extensions.virtual.mcp to false, or exclude the tool.` A derived name longer than 128 characters throws `MCP_INVALID_TOOL_NAME`.
 
 MCP reads `extensions.virtual` from the schema's field objects. A schema rebuilt from SDL or introspection carries no extensions, so it gets no per-field tools, and its tools select virtual fields as any other field.
+
+## Native jobs and set updates
+
+**In source after 3.26.0.** The switches below accept the same values as `transactionTools`. Only literal `true` enables a group. A prefix, `include` or a tool override alone cannot publish it. See the [calling example](/guide/mcp#native-jobs-and-set-updates).
+
+| Example root | Required switches |
+| --- | --- |
+| `addbookAsync`, `updatebookAsync`, `deletebookAsync`, `close_loanAsync`, `mutationJob` | `asyncMutationTools` |
+| `saveBooksAsync` (generated transaction named `saveBooks`) | `asyncMutationTools`, `transactionTools` |
+| `updateManybook` | `updateManyTools` |
+| `updateManybookAsync` | `updateManyTools`, `asyncMutationTools` |
+
+Names and arguments follow the schema. An allowlist can select an async tool alone. Excluding its synchronous source blocks the sibling. Excluding an ordinary update also blocks its set tools. Transaction filters cover all reachable operations and written types. A receipt can cover any type, so a type filter suppresses the generic `mutationJob` tool. Consider a separate reviewed name allowlist when callers need receipts. Receipt authorization remains with the native query.
+
+A rebuilt schema must retain the generated signatures, source operations and descriptions. Request `getIntrospectionQuery({ oneOf: true })` with descriptions for transactions. Unrecognized generated shapes remain hidden, including lookalikes with ambiguous signatures. Use the same selected schema at the remote endpoint. Review explicit allowlists before upgrading older remote generators that may classify new roots as custom tools.
+
+These tools close object definitions in their input schemas and generated output objects. Submissions take the original arguments and optional UUIDv4 `idempotencyKey`. Only eligible transaction siblings advertise `bestEffort`, defaulting to false. The schema defines the set patch fields. A patch key outside that input returns `MCP_UNKNOWN_ARGUMENT` before sending a remote request, including after middleware. Native GraphQL validation and all current grants, scopes and lifecycle rules still apply.
+
+Successful submissions always return `{ jobId }` under the root. Synchronous sets return `{ matchedCount, modifiedCount }`. These fixed acknowledgements are exempt from `maxResultBytes` and reject custom selections. A missing or malformed acknowledgement raises `MCP_INVALID_RESPONSE` with an unknown outcome. An oversized receipt is an explicit `MCP_RESULT_TOO_LARGE` error. Use a narrower `mutationJob` selection or a larger limit. Never submit another write to read progress. Oversized native errors can retain a bounded `extensions.causeCode` and an available `extensions.acknowledgement` from partial data.
 
 ## Transaction tool
 
@@ -420,6 +443,8 @@ A generated list field keeps its marker when an application replaces or wraps it
 
 ### Oversized results
 
+[Native jobs and set updates](#native-jobs-and-set-updates) use fixed acknowledgements and their own limit diagnostics. The entity truncation rules below apply to ordinary mutations.
+
 When a mutation result exceeds `maxResultBytes`, the write has already run, so the result is not reported as a failure that invites a retry. A mutation that succeeded returns `isError: false`, `_meta: { truncated: true }`, and the id of the root value (or the ids of a returned list, when every item has one) next to a `truncated` notice. Protected results retain `{ id, version }` within the cap so the caller keeps the new revision. This unprotected example keeps only the id:
 
 ```javascript
@@ -465,6 +490,7 @@ A suggestion is given for a declared argument that matches the key ignoring lett
 | Code | Behavior |
 | --- | --- |
 | `MCP_PAGE_SIZE_EXCEEDED` | Returned as an error tool result. |
+| `MCP_INVALID_RESPONSE` | A native submission or set operation returned no usable acknowledgement. Reconcile the unknown outcome. |
 | `MCP_RESULT_TOO_LARGE` | Returned as an error tool result for an oversized query result, or for an oversized mutation result with GraphQL errors (with `extensions.applied` and `extensions.firstError`); a counted list adds `extensions.totalCount`. |
 | `MCP_UNKNOWN_ARGUMENT` | Returned as an error tool result when the caller sent an undeclared argument, or an `operations` argument of the transaction tool that is not a list of items that each name exactly one advertised operation; the tool was not executed. |
 | `MCP_REMOTE_HTTP_ERROR` | Non-success HTTP response without a usable GraphQL body; includes status metadata. |
@@ -475,7 +501,7 @@ A suggestion is given for a declared argument that matches the key ignoring lett
 | `MCP_MIDDLEWARE_ERROR` | Thrown during a call when middleware calls `next()` twice or the chain returns no result. |
 | `MCP_INVALID_MIDDLEWARE` | Invalid `toolMiddleware` configuration, including an empty slot in a sparse array; thrown at setup. |
 | `MCP_INVALID_SCHEMA_PLUGIN`, `MCP_UNSUPPORTED_SCHEMA_REPLACEMENT` | Invalid `schemaPlugins` configuration, including a misspelling of `onSchemaChange` on a plugin that lacks it, or a plugin replacing the schema; thrown at setup. |
-| `MCP_INVALID_OPTIONS` | A `textFormat` other than `'pretty'` or `'compact'`, a `transactionTools` other than `true`, `false`, `null` or `undefined`, or a `nestedCollections` other than `'all'` or `'none'`, globally or in any `toolOverrides` entry, published or not; also a virtual field with an argument named `id` whose [tool](#virtual-field-tools) would be published. Thrown at setup, before `schemaPlugins` run. |
+| `MCP_INVALID_OPTIONS` | A `textFormat` other than `'pretty'` or `'compact'`, an `asyncMutationTools`, `updateManyTools` or `transactionTools` value other than `true`, `false`, `null` or `undefined`, or a `nestedCollections` other than `'all'` or `'none'`, globally or in any `toolOverrides` entry, published or not; also a virtual field with an argument named `id` whose [tool](#virtual-field-tools) would be published. Thrown at setup, before `schemaPlugins` run. |
 | `MCP_INVALID_SCHEMA`, `MCP_INVALID_TOOL_NAME`, `MCP_INVALID_LIMITS` | Configuration or generation errors, thrown at setup. `MCP_INVALID_TOOL_NAME` also covers a virtual field tool's derived name over 128 characters. A `limits` cap changed after setup to an invalid value also makes calls reject with `MCP_INVALID_LIMITS`. |
 | `MCP_INVALID_EXECUTION_MODE`, `MCP_MISSING_ENDPOINT` | Invalid execution configuration. |
 | `MCP_INVALID_EXECUTION_CONFIG` | A remote `endpoint` with a username or password, or an invalid `headers` container or `timeoutMs`, thrown at setup; the message never quotes the endpoint. A `timeoutMs` changed after setup to an invalid value makes calls reject with it. |
