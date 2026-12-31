@@ -122,6 +122,8 @@ Retried attempts receive fresh clones of GraphQL input objects, lists, and dates
 
 ## Run several mutations in one transaction
 
+For independent import rows that can succeed separately, see [asynchronous independent operations](./server-side-operations#commit-independent-operations) in source after 3.25.1. The synchronous field below always commits its operations together.
+
 ::: info Available since 3.16.0
 The transaction mutation is available since 3.16.0. A schema has none unless it asks for one, and schemas that do not ask are unchanged.
 :::

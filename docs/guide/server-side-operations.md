@@ -75,7 +75,67 @@ The original arguments keep their types. The extra `idempotencyKey: ID` is optio
 - Reusing a submission key for another source operation or different coerced input returns `IDEMPOTENCY_CONFLICT`. Input object order and response selections do not matter. List order and omitted versus null values do. Use stable plain-data scalar values. The store retains the owner key, a derived identifier and a request fingerprint. It never stores the client's `idempotencyKey`, inputs, credentials, documents or raw exceptions.
 - A retry still requires current submission permission. Polling requires a current authenticated owner and field grants. An unknown ID or another owner's ID returns null. A new key after a timeout can duplicate the business operation. Reconcile before starting a new action.
 
+### Commit independent operations
+
+**In source after 3.25.1.** Use this mode for an import where accepting the first row is useful even when the next row fails. Keep the default atomic transaction for dependent steps such as a debit and a credit. For one uniform patch by filter, consider a [set update](#update-a-matching-set) instead.
+
+Enable `bestEffort` inside the server's `asyncMutations` options. It requires a configured transaction. Review the grants for each participating operation before enabling it. Here `Serie` is a registered [optimistically protected type](./concurrency) with a writable `name`.
+
+```js
+const schema = api.createSchema(null, null, null, {
+  transaction: { types: [Serie] },
+  asyncMutations: {
+    namespace: 'catalog-import-v1',
+    bestEffort: true,
+    ownerKey: context => context.principal.key,
+    context: key => loadAuthorizedContext(key),
+  },
+});
+```
+
+Install the native authorization plugin as above. Only the generated asynchronous transaction accepts `bestEffort: Boolean! = false`. A renamed transaction such as `importSeries` exposes the option on `importSeriesAsync`. Synchronous transactions stay atomic. Omission and explicit false have the same meaning and the same request fingerprint as before. Changing the mode with the same submission key raises `IDEMPOTENCY_CONFLICT`.
+
+```graphql
+mutation Import($key: ID!, $id: ID!, $revision: RecordVersion!) {
+  transactionAsync(bestEffort: true, idempotencyKey: $key, operations: [
+    { addserie: { name: "First" } }
+    { updateserie: { id: $id, version: $revision, name: "Revised" } }
+    { addserie: { name: "Last" } }
+  ]) { jobId }
+}
+query ImportProgress($job: ID!) {
+  mutationJob(jobId: $job) {
+    status total processed committed errorCode
+    results { operationIndex operation committed errorCode id version }
+  }
+}
+```
+
+If the update fails with a visible version conflict and both inserts succeed, the final status is `PARTIAL`, with `total: 3`, `processed: 3` and `committed: 2`. Entries 0 and 2 have the new IDs and version 1 when visible. Entry 1 has `committed: false`, `errorCode: "VERSION_CONFLICT"`, and null ID and version.
+
+**Admission and execution**
+
+- GraphQL validates the entire request. The server checks the whole operation and nested input counts and rejects references to other entries such as `$0` before accepting work. The usual `$$` escape still works in ID positions. Keep batches bounded. The default top-level limit is 100.
+- One accepting process runs entries sequentially. Each entry rebuilds and checks its owner's authority. The async grant sees the original batch and mode. The synchronous transaction grant sees only the current operation. Each generated operation runs its usual grants, middleware, validators, controllers, state changes and concurrency checks. Keep application write ownership checks in place.
+- Each operation and its nested changes share one transaction. A failure rolls back just that transaction. A retryable abort retries just that operation. Nested changes added at runtime consume that transaction's budget. Committed callbacks and change events follow each successful commit. Later entries observe earlier commits and can also observe concurrent edits.
+- Grant read access to each receipt field explicitly. A protected non-delete result uses a point read in the same session after the hooks finish, so the stored version includes any further edits in that transaction. At poll time each selected ID or version requires a current scoped list lookup with entity ID access. Version also requires entity version access. A later edit cannot change the stored revision. An inaccessible or missing record returns null. The version field exists only on enabled schemas with managed versions. Unprotected records and deletes have no managed revision.
+
+**Progress and recovery**
+
+| Field | Meaning for independent operations |
+| --- | --- |
+| `processed` | Length of the confirmed prefix of `results`, including failures. Zero before the first outcome. Null for an atomic submission. |
+| `committed` | Count of confirmed record writes. A successful delete has a null ID. A missing delete is processed with `committed: false` and no error. |
+| `results` | One entry per settled top-level operation in original order. Use the zero-based index to match a row. Check the entry's error code for a refusal. A claim failure can instead set the job's error code before any row starts. |
+| `status` | `SUCCEEDED` when all entries finished without errors, `PARTIAL` for mixed outcomes and `FAILED` when all failed or the server failed to claim the job. `RUNNING` and `UNKNOWN` show only the confirmed prefix. |
+
+The successful outcome and its business changes commit together. A failure advances the receipt only if it still points to that operation. A lost commit reply cannot erase the confirmed prefix. If the server cannot establish the next outcome it stops and reports a persistence alert. A restart never replays the unconfirmed suffix. Another process may still be executing a job shown as `UNKNOWN`. Reconcile with authoritative reads before deciding whether to submit anything again. A new key represents a new action. There is no automatic resume, cancellation or failed-only retry.
+
+Use compatible schemas and options on every node reading the same namespace. Upgrade all readers first or use a fresh namespace. The existing store replaces the bounded receipt at each step. Custom adapters must compare the full run and expected status token, including intermediate `RUNNING:<processed>` values, and persist the successful replacement in the supplied session. MongoDB and PostgreSQL need no additional collection or table for this mode.
+
 ### Read the outcome
+
+The table below describes the default atomic mode. See [independent operations](#commit-independent-operations) for partial results.
 
 | Status | What the caller knows |
 | --- | --- |
@@ -91,7 +151,7 @@ An ID in storage grants no read access. Selecting `results.id` can add one point
 
 A failure reports a [safe error code](../reference/errors) and, when known, the failing transaction index. Use a static uppercase domain code such as `INVALID_VAT` with a 4xx status on an application Error's `extensions`. GraphQL errors use Simfinity's normal classification. Codes begin with a letter and contain at most 64 uppercase letters, digits and underscores. Never encode user data in a code. Native duplicate-key failures report `DUPLICATE_KEY`. Other private errors become `MUTATION_FAILED`. The optional `onError` receives only the job ID, source operation, phase, error code and optional index. Phases cover execution, persistence, disposal and activity reporting. Without a reporter, or if it fails, the same safe summary goes to the error console.
 
-The `execute` phase is reported only after the server confirms a `FAILED` receipt for that execution. A lost commit reply cannot turn a committed success into an execution alert. If the server cannot confirm the insert or record the failure, it reports `persistence` with `MUTATION_RECEIPT_UNAVAILABLE`. Check the receipt and reconcile against current data before taking further action. A persistence alert alone cannot tell you whether the business change committed.
+The `execute` phase is reported only after confirming an atomic failure or persisting an independent operation failure with its original index. A lost commit reply cannot turn a committed success into an execution alert. If the server cannot confirm the insert or record the failure, it reports `persistence` with `MUTATION_RECEIPT_UNAVAILABLE`. Check the receipt and reconcile against current data before taking further action. A persistence alert alone cannot tell you whether the business change committed.
 
 ### Operate the server
 

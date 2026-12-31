@@ -11,6 +11,10 @@ import library from '../../package.json';
 
 This documentation covers Simfinity.js **{{ library.version }}**, for **MongoDB and PostgreSQL**. All seven packages, including the JavaScript client, are versioned together (see the [client guide](../guide/client)).
 
+## Unreleased independent batches
+
+In source after 3.25.1, [independent operations](../guide/server-side-operations#commit-independent-operations) add an optional mode to the asynchronous transaction. Existing atomic submissions retain their behavior and key fingerprints. Enable `asyncMutations.bestEffort` only for schemas with a generated transaction. Update receipt readers and host permissions first. Handle the new `PARTIAL` status, progress, per-row errors and nullable IDs and revisions. Use a separate namespace during mixed deployments. The bundled job stores need no DDL change.
+
 ## Upgrade to 3.25.1
 
 **Breaking change in a patch release.** Despite its patch version, 3.25.1 intentionally breaks compatibility with the 3.25.0 set update API ([#256](https://github.com/simtlix/simfinity.js/issues/256)). Review the generated schema and permissions before upgrading, even if you never enabled set updates.
