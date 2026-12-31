@@ -2901,7 +2901,7 @@ query Progress($id: ID!) {
 
 Generate a fresh UUIDv4 per action. Retrying the same submission with this optional key recovers the handle while the receipt exists. Selecting a result ID checks current list visibility. A missing delete counts as zero. A stopped process leaves no replayable input for a local job. Reconcile pending or unknown work before starting another action. See [setup, grants, outcomes and retention](docs/guide/server-side-operations.md#asynchronous-native-mutations).
 
-**In source after 3.25.1.** For independent rows, enable `asyncMutations.bestEffort: true` alongside `transaction`, then request the mode on the asynchronous transaction.
+**Since 3.26.0.** For independent rows, enable `asyncMutations.bestEffort: true` alongside `transaction`, then request the mode on the asynchronous transaction.
 
 ```graphql
 mutation Import($key: ID!) {
