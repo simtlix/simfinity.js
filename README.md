@@ -272,7 +272,7 @@ console.log(descriptor.operations.query);
 app.all('/graphql-metadata', simfinity.createClientDescriptorHandler(schema, { authorize: 'public' }));
 ```
 
-When one URL serves multiple schema variants, select the exact schema and handler for each request. Include the host's selector headers in `Vary`. The gated descriptor in source after 3.26.0 preserves existing selectors on Node and Express. On changes, refresh the JS client metadata and explicitly list the stateless MCP tools again. See [cache and authorization](docs/reference/client-descriptor.md#mount-the-http-handler).
+When one URL serves multiple schema variants, select the exact schema and handler for each request. Include the host's selector headers in `Vary`. Since 3.27.0, the gated descriptor preserves existing selectors on Node and Express. On changes, refresh the JS client metadata and explicitly list the stateless MCP tools again. See [cache and authorization](docs/reference/client-descriptor.md#mount-the-http-handler).
 
 The `__Field.extensions` introspection metadata is deprecated in favour of the descriptor; its 3.x default stays enabled. A public `@simtlix/simfinity-core/introspection` subpath exports `configureIntrospection({ fieldExtensions: false })`, which requires core as a direct dependency pinned to the facade's exact version and must execute **before importing the runtime or facades** and never removes installed metadata. Current legacy metadata clients need migration before using the opt-out. See the [client descriptor reference](docs/reference/client-descriptor.md) for bootstrap ordering, protected HTTP access, format and composition limits.
 
@@ -2918,7 +2918,7 @@ Each row and its nested changes commit or roll back together. Poll `processed`, 
 
 For independent rows that can run concurrently, configure `asyncMutations.distributed: { revision, key }` as well. Each participating server calls `const stop = api.startMutationWorker(schema)` after initialization and authorization for each supported schema variant. The worker can defer a row after a rolled-back write conflict or an unavailable context lookup. It checks live authority on every attempt. The database stores the encrypted request and arbitrates each operation. Progress can contain gaps. Use the original operation index and await `stop()` at shutdown. See [distributed execution, key management and lease sizing](docs/guide/server-side-operations.md#run-independent-operations-across-servers).
 
-**JavaScript client in source after 3.26.0.** Initialize the client from the active descriptor or supported introspection. The [native helpers](docs/guide/client.md#native-jobs-and-set-updates) submit generated writes and read their outcomes.
+**JavaScript client since 3.27.0.** Initialize the client from the active descriptor or supported introspection. The [native helpers](docs/guide/client.md#native-jobs-and-set-updates) submit generated writes and read their outcomes.
 
 ```javascript
 const key = crypto.randomUUID(); // Keep this key with the original operation until acknowledged.
@@ -3067,7 +3067,7 @@ Plugin 0.6.0 adds to `valid-model-schema` the embedded-value rule that Simfinity
 
 ## 🤖 MCP Generation
 
-Simfinity can expose eligible GraphQL operations as [Model Context Protocol](https://modelcontextprotocol.io) (MCP) tools. Generated submissions, `mutationJob` and scoped set updates are hidden by default. **In source after 3.26.0**, [explicit options](docs/guide/mcp.md#native-jobs-and-set-updates) enable them while preserving native permissions, scopes and publication filters. Upgrade remote MCP servers before the runtime because 3.25.1 generates eligible set roots automatically. The ordinary generated operations map to the following tools.
+Simfinity can expose eligible GraphQL operations as [Model Context Protocol](https://modelcontextprotocol.io) (MCP) tools. Generated submissions, `mutationJob` and scoped set updates are hidden by default. **Since 3.27.0**, [explicit options](docs/guide/mcp.md#native-jobs-and-set-updates) enable them while preserving native permissions, scopes and publication filters. Upgrade remote MCP servers before the runtime because 3.25.1 generates eligible set roots automatically. The ordinary generated operations map to the following tools.
 
 | GraphQL operation | MCP tool name |
 | --- | --- |
@@ -3190,8 +3190,8 @@ The handler catches all errors itself: `onError` is for logging/metrics, and a J
 | `textFormat` | `'pretty'` | JSON format of the text content block: `'pretty'` (two-space indentation) or `'compact'`. `maxResultBytes` measures that text. Other values throw `MCP_INVALID_OPTIONS` at setup. |
 | `includeId` | — | Deprecated and ignored: it never changed the generated selection. Every scalar/enum field without required arguments, `id` included, is always selected. |
 | `toolNamePrefix` | — | Prefix prepended to every published tool name (e.g. `'catalog_'`). Must match `/^[a-zA-Z0-9_-]+$/`; the resulting names must match `/^[a-zA-Z0-9_-]{1,128}$/` (`MCP_INVALID_TOOL_NAME` otherwise). |
-| `asyncMutationTools` | `false` | In source after 3.26.0. Publish generated async mutations and the owner-scoped `mutationJob` read. Async transactions also require `transactionTools`. |
-| `updateManyTools` | `false` | In source after 3.26.0. Publish scoped set writes. Their async siblings also require `asyncMutationTools`. |
+| `asyncMutationTools` | `false` | Since 3.27.0. Publish generated async mutations and the owner-scoped `mutationJob` read. Async transactions also require `transactionTools`. |
+| `updateManyTools` | `false` | Since 3.27.0. Publish scoped set writes. Their async siblings also require `asyncMutationTools`. |
 | `transactionTools` | `false` | Since 3.16.0, `true` publishes the schema's generated [`transaction` field](#transaction-mutation) as one destructive, non-idempotent tool. Off, it and any mutation shaped like it are never published, including from rebuilt schemas without descriptions or any individual operation roots. `include`/`exclude` accept it by name or `'mutation'`, and it is omitted when `exclude` names any of its operation keys. A call whose `operations` is not a list of items that each name exactly one advertised operation is rejected with `MCP_UNKNOWN_ARGUMENT`. Other values throw `MCP_INVALID_OPTIONS`. A schema rebuilt from introspection needs `getIntrospectionQuery({ oneOf: true })` with descriptions. See the [MCP guide](docs/guide/mcp.md#transaction-tool). |
 | `toolOverrides` | `{}` | Per-tool overrides keyed by tool (or unprefixed field) name: `{ description, title, annotations, selectionDepth, nestedCollections, selection }` (a deprecated `includeId` is ignored). See [Customizing tools](#customizing-tools). |
 | `toolMiddleware` | — | A koa-style `async (call, next)` function, or an array of them, run around every tool call. A single function is a one-element stack. Validated at setup (`MCP_INVALID_MIDDLEWARE`, also for an empty slot in a sparse array) and copied, so later changes to the array have no effect. Middleware may be synchronous; a throw rejects the previous middleware's `next()` promise. See [Tool middleware](#tool-middleware). |

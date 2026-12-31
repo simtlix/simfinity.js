@@ -402,7 +402,7 @@ await client.transition('season', 'activate', seasonId, { extraField: 'value' },
 
 ### Native jobs and scoped set updates
 
-**In source after 3.26.0.** Use the generated GraphQL operations on a server that exposes them. Initialize the client with the active schema's descriptor or standard or extended introspection. Repeat `await client.init()` after changing the schema selected by request headers. For an inline descriptor, create a client with the new document. Discovery describes available operations. The server checks authorization on every request.
+**Since 3.27.0.** Use the generated GraphQL operations on a server that exposes them. Initialize the client with the active schema's descriptor or standard or extended introspection. Repeat `await client.init()` after changing the schema selected by request headers. For an inline descriptor, create a client with the new document. Discovery describes available operations. The server checks authorization on every request.
 
 ```javascript
 const idempotencyKey = crypto.randomUUID();

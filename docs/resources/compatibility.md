@@ -11,9 +11,13 @@ import library from '../../package.json';
 
 This documentation covers Simfinity.js **{{ library.version }}**, for **MongoDB and PostgreSQL**. All seven packages, including the JavaScript client, are versioned together (see the [client guide](../guide/client)).
 
-## Unreleased changes after 3.26.0
+## Upgrade to 3.27.0
 
-The [JavaScript client](../guide/client#native-jobs-and-set-updates) adds native submissions, receipt reads and scoped set writes. Existing calls and the default atomic mode stay unchanged. [MCP](../guide/mcp#native-jobs-and-set-updates) keeps these tools hidden until explicitly enabled. Upgrade the tool generator before configuring publication and review filters and limits. The [descriptor](../reference/client-descriptor#mount-the-http-handler) retains format 1 and preserves host cache selectors on compatible HTTP responses. The schema, job store and worker contracts are unchanged. Use generic GraphQL calls with the published 3.26.0 client.
+Upgrade the [JavaScript client](../guide/client#native-jobs-and-set-updates) to submit native async writes, read job receipts and run scoped set updates ([#265](https://github.com/simtlix/simfinity.js/issues/265)). Existing calls and the default atomic mode stay unchanged. A job ID confirms admission. Use the same UUIDv4 submission key and identical arguments to recover a lost acknowledgement.
+
+[MCP](../guide/mcp#native-jobs-and-set-updates) keeps these tools hidden by default ([#266](https://github.com/simtlix/simfinity.js/issues/266)). Review the tool filters and native permissions before enabling `asyncMutationTools` or `updateManyTools`. Async set writes require both options. Async transactions also require `transactionTools`. A small result limit preserves a successful acknowledgement. An oversized receipt returns an explicit error.
+
+The [descriptor](../reference/client-descriptor#mount-the-http-handler) retains format 1 ([#267](https://github.com/simtlix/simfinity.js/issues/267)). Gated handlers preserve existing `Vary` selectors on Node and Express. When changing schemas at one URL, set the host's selector headers in `Vary`, reinitialize the client and explicitly list MCP tools again. The GraphQL schema, job store and worker contracts are unchanged on MongoDB and PostgreSQL.
 
 ## Upgrade to 3.26.0
 

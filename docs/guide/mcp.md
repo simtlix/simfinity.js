@@ -226,7 +226,7 @@ See the [MCP reference](/reference/mcp) for all options, remote execution, middl
 
 ## Native jobs and set updates
 
-**In source after 3.26.0.** Existing configurations continue to omit native jobs and set writes, including configurations with `transactionTools: true`. Enable only the operations the host intends to publish. This example assumes a schema with [independent transactions](./server-side-operations#commit-independent-operations), a transaction named `saveBooks` and native authorization already installed.
+**Since 3.27.0.** Existing configurations continue to omit native jobs and set writes, including configurations with `transactionTools: true`. Enable only the operations the host intends to publish. This example assumes a schema with [independent transactions](./server-side-operations#commit-independent-operations), a transaction named `saveBooks` and native authorization already installed.
 
 ```javascript
 import { generateMCPTools } from '@simtlix/simfinity-mcp';
