@@ -829,7 +829,12 @@ export default class SimfinityClient {
   }
 
   async updateMany(typeName, where, patch) {
-    return this._executeMutation(this._setMutation(typeName), typeName, { where, patch });
+    const result = await this._executeMutation(this._setMutation(typeName), typeName, { where, patch });
+    if (!Number.isInteger(result?.matchedCount) || !Number.isInteger(result?.modifiedCount)
+      || result.modifiedCount < 0 || result.modifiedCount > result.matchedCount) {
+      throw new Error('Invalid set update counts. Write outcome unknown.');
+    }
+    return result;
   }
 
   async _submit(source, args, { idempotencyKey }) {
@@ -838,7 +843,9 @@ export default class SimfinityClient {
       : item.name === `${source}Async` && isSubmission(item));
     if (!info) throw new Error(`No async mutation for '${source}'`);
     const handle = await this._executeMutation(info.name, info.returnType.name, { ...args, idempotencyKey }, 'jobId');
-    if (!handle?.jobId) throw new Error('Missing mutation job handle. Submission outcome unknown.');
+    if (typeof handle?.jobId !== 'string' || !handle.jobId.trim()) {
+      throw new Error('Missing mutation job handle. Submission outcome unknown.');
+    }
     return handle;
   }
 
@@ -867,7 +874,8 @@ export default class SimfinityClient {
 
   async transitionAsync(typeName, action, id, input = {}, options = {}) {
     this._ensureInitialized();
-    const singular = !this._descriptor && this._nativeSource(typeName, 'update').slice('update'.length);
+    const singular = !this._descriptor && (this._typeNameToSingular.get(typeName)
+      ?? this._nativeSource(typeName, 'update').slice('update'.length));
     const source = this._descriptor ? this._findTransitionMutation(typeName, action)
       : singular && this._mutations.get(`${action}_${singular}`);
     if (source?.returnType.name !== typeName) throw new Error(`No state machine transition '${action}' found for type '${typeName}'`);
@@ -879,7 +887,14 @@ export default class SimfinityClient {
     const source = [...this._mutations.values()].find(item => (options.name === undefined || item.name === options.name)
       && (this._descriptor ? item.category === 'transaction'
         : item.description?.startsWith('Simfinity transaction:') && item.args.some(arg => arg.name === 'operations')));
-    if (!source) throw new Error('Generated async transaction not found');
+    if (!source) {
+      const sibling = this._mutations.get(options.name);
+      if (sibling && isSubmission(sibling) && sibling.args.some(arg => arg.name === 'operations')) {
+        const name = sibling.source ?? sibling.name.slice(0, -'Async'.length);
+        throw new Error(`transactionAsync expects the synchronous transaction name '${name}'`);
+      }
+      throw new Error('Generated async transaction not found');
+    }
     return this._submit(source.name, { operations, bestEffort: options.bestEffort }, options);
   }
 

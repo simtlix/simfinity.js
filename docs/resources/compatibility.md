@@ -11,9 +11,9 @@ import library from '../../package.json';
 
 This documentation covers Simfinity.js **{{ library.version }}**, for **MongoDB and PostgreSQL**. All seven packages, including the JavaScript client, are versioned together (see the [client guide](../guide/client)).
 
-## In source after 3.26.0
+## Unreleased changes after 3.26.0
 
-The [JavaScript client](../guide/client#native-jobs-and-set-updates) adds native submissions, receipt reads and scoped set writes. Existing calls and the default atomic mode stay unchanged. [MCP](../guide/mcp#native-jobs-and-set-updates) keeps these tools hidden until explicitly enabled. Upgrade the tool generator before configuring publication and review filters and limits. The [descriptor](../reference/client-descriptor#mount-the-http-handler) retains format 1 and preserves host cache selectors on compatible HTTP responses. The schema, job store and worker contracts are unchanged. These helpers and switches are absent from the 3.26.0 packages.
+The [JavaScript client](../guide/client#native-jobs-and-set-updates) adds native submissions, receipt reads and scoped set writes. Existing calls and the default atomic mode stay unchanged. [MCP](../guide/mcp#native-jobs-and-set-updates) keeps these tools hidden until explicitly enabled. Upgrade the tool generator before configuring publication and review filters and limits. The [descriptor](../reference/client-descriptor#mount-the-http-handler) retains format 1 and preserves host cache selectors on compatible HTTP responses. The schema, job store and worker contracts are unchanged. Use generic GraphQL calls with the published 3.26.0 client.
 
 ## Upgrade to 3.26.0
 

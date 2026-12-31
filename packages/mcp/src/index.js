@@ -936,7 +936,7 @@ const isJobOrSetRoot = (kind, fieldName, field) => {
 // Source checks also bind the async transaction's keys to its own input.
 const jobOrSetPlan = (kind, field, mutation, { asyncMutationTools, updateManyTools, transactionTools }) => {
   if (kind === 'query') {
-    return asyncMutationTools && (field.extensions.simfinityMutationJob === true
+    return asyncMutationTools && (field.extensions?.simfinityMutationJob === true
       || field.description === 'Read a mutation receipt for the current owner.') ? { op: 'mutationJob' } : null;
   }
   const roots = mutation.getFields();
@@ -945,9 +945,9 @@ const jobOrSetPlan = (kind, field, mutation, { asyncMutationTools, updateManyToo
   if (submission) {
     if (!asyncMutationTools || !(field.type instanceof GraphQLObjectType)
       || String(field.type.getFields().jobId?.type) !== 'ID!' || Object.keys(field.type.getFields()).length !== 1) return null;
-    const key = field.extensions.simfinityAsync?.source ?? field.name.slice(0, -'Async'.length);
+    const key = field.extensions?.simfinityAsync?.source ?? field.name.slice(0, -'Async'.length);
     source = roots[key];
-    if (!source || (!field.extensions.simfinityAsync?.source
+    if (!source || (!field.extensions?.simfinityAsync?.source
       && field.description !== `Submit ${key} for asynchronous execution and return a job handle.`)) return null;
     if (!field.args.some(arg => arg.name === 'idempotencyKey' && String(arg.type) === 'ID')
       || field.args.length !== source.args.length + (hasArg(field, 'bestEffort') ? 2 : 1)

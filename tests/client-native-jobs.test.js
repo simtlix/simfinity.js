@@ -111,6 +111,13 @@ describe.each(['descriptor', 'standard', 'extended'])('native client helpers via
     await expect(client.transactionAsync(batch, { name: 'addentry' })).rejects.toThrow(/transaction/i);
   });
 
+  test('explains which name to use if given the async sibling', async () => {
+    const { client, requests } = await setup(mode);
+    await expect(client.transactionAsync([], { name: 'saveRecordsAsync' }))
+      .rejects.toThrow(/synchronous transaction name.*saveRecords'/);
+    expect(requests).toHaveLength(0);
+  });
+
   test('uses the actual set patch and result types even when their default names collide', async () => {
     const { client, requests, settle } = await setup(mode);
     const where = SimfinityClient.condition('name', 'EQ', 'old');
@@ -147,13 +154,42 @@ describe.each(['descriptor', 'standard', 'extended'])('native client helpers via
   });
 });
 
-test('uses the descriptor source even if a submission name differs and never retries a lost acknowledgement', async () => {
+test.each(['standard', 'extended'])('resolves an action through %s when update is filtered out', async introspection => {
+  const { schema } = await setup('descriptor');
+  const execute = schemaFetch(schema);
+  const client = new SimfinityClient('/graphql', {
+    introspection,
+    fetch: async (...args) => {
+      const response = await execute(...args);
+      const result = await response.json();
+      const mutation = result.data?.__schema?.types.find(type => type.name === 'Mutation');
+      if (mutation) mutation.fields = mutation.fields.filter(field => !field.name.startsWith('updateentry'));
+      return Response.json(result);
+    },
+  });
+  await client.init();
+  expect(client.getMutations().updateentry).toBeUndefined();
+  const { id } = await client.add('ClientEntry', { name: 'test' }, 'id');
+  expect(await client.transitionAsync('ClientEntry', 'close', id, { version: 1 })).toEqual({ jobId: expect.any(String) });
+});
+
+test('a missing set response is an uncertain outcome, never a successful count', async () => {
+  const { schema } = await setup('descriptor');
+  const fetch = vi.fn(async () => Response.json({ data: { updateManyentry: null } }));
+  const client = new SimfinityClient('/graphql', { descriptor: buildClientDescriptor(schema), fetch });
+  await client.init();
+  await expect(client.updateMany('ClientEntry', { conditions: [{ field: 'name', value: 'old' }] }, { name: 'new' }))
+    .rejects.toThrow(/outcome unknown/i);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+test.each([null, { jobId: 7 }, { jobId: ' ' }])('uses the descriptor source and never retries a bad acknowledgement %j', async value => {
   const { schema } = await setup('descriptor');
   const descriptor = structuredClone(buildClientDescriptor(schema));
   const mutations = descriptor.operations.mutation;
   mutations.submit = mutations.addentryAsync;
   delete mutations.addentryAsync;
-  const fetch = vi.fn(async () => Response.json({ data: { submit: null } }));
+  const fetch = vi.fn(async () => Response.json({ data: { submit: value } }));
   const client = new SimfinityClient('/graphql', { descriptor, fetch });
   await client.init();
   const idempotencyKey = randomUUID();

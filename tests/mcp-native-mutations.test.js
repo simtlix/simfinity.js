@@ -212,12 +212,22 @@ test('publishes closed schema-derived contracts, default atomic execution and ac
   expect(atomic.getOperation('mutationJob')).not.toMatch(/processed|version/);
 });
 
+test('recognizes intact rebuilt signatures even without extensions objects', () => {
+  const schema = rebuild(fixture().schema);
+  delete schema.getQueryType().getFields().mutationJob.extensions;
+  delete schema.getMutationType().getFields().addbookAsync.extensions;
+  expect(names(schema, all)).toEqual(expect.arrayContaining(['mutationJob', 'addbookAsync']));
+  expect(names(schema, {})).not.toContain('addbookAsync');
+});
+
 test('a malformed remote success cannot lose the handle or hide a rejected submission', async () => {
   const { schema } = fixture();
   const jobId = randomUUID();
   const fetch = vi.fn()
     .mockResolvedValueOnce(Response.json({ data: { addbookAsync: {} } }))
     .mockResolvedValueOnce(Response.json({ data: { addbookAsync: { jobId: ' ' } } }))
+    // The native receipt resolver rejects upper-case job IDs, unlike submission keys.
+    .mockResolvedValueOnce(Response.json({ data: { addbookAsync: { jobId: 'ABCDEF12-3456-4789-ABCD-123456789000' } } }))
     .mockResolvedValueOnce(Response.json({ data: { updateManybook: { matchedCount: 1, modifiedCount: 2 } } }))
     .mockResolvedValueOnce(Response.json({ data: { addbookAsync: { jobId, ignored: 'unexpected' } } }))
     .mockResolvedValueOnce(Response.json({ data: { addbookAsync: { jobId } }, errors: [{ message: 'partial' }] }));
@@ -229,13 +239,14 @@ test('a malformed remote success cannot lose the handle or hide a rejected submi
   const submit = () => callTool('addbookAsync', { input: { title: 'test' } });
   expect(errors(await submit())[0].extensions.code).toBe('MCP_INVALID_RESPONSE');
   expect(errors(await submit())[0].extensions.code).toBe('MCP_INVALID_RESPONSE');
+  expect(errors(await submit())[0].extensions.code).toBe('MCP_INVALID_RESPONSE');
   const malformed = await callTool('updateManybook', {
     where: { conditions: [{ field: 'title', value: 'old' }] }, patch: { title: 'new' },
   });
   expect(errors(malformed)[0].extensions.code).toBe('MCP_INVALID_RESPONSE');
   expect((await submit()).structuredContent).toEqual({ addbookAsync: { jobId } });
   expect(errors(await submit())[0].extensions).toMatchObject({ code: 'MCP_RESULT_TOO_LARGE', acknowledgement: { jobId } });
-  expect(fetch).toHaveBeenCalledTimes(5);
+  expect(fetch).toHaveBeenCalledTimes(6);
 });
 
 test('a custom selection cannot suppress the job handle or change the bounded set acknowledgement', () => {
