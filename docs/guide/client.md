@@ -124,7 +124,7 @@ The descriptor supplies the exact transaction name. In introspection mode pass t
 
 ## Native jobs and set updates
 
-**In source after 3.26.0.** Use the type name from the active schema. Prefer its descriptor for authoritative operation categories and source names. Standard and extended introspection can identify generated signatures when the original names and descriptions are available. The introspected registry keeps the legacy categories for these operations. A missing capability fails locally. If a set response lacks usable counts or a submission lacks a handle, reconcile the uncertain outcome before further writes. The helpers never fall back to a synchronous write.
+**Since 3.27.0.** Use the type name from the active schema. Prefer its descriptor for authoritative operation categories and source names. Standard and extended introspection can identify generated signatures when the original names and descriptions are available. The introspected registry keeps the legacy categories for these operations. A missing capability fails locally. If a set response lacks usable counts or a submission lacks a handle, reconcile the uncertain outcome before further writes. The helpers never fall back to a synchronous write.
 
 ```javascript
 // Example schema with a transaction named saveOrders and independent commits enabled.

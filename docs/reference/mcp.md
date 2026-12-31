@@ -205,7 +205,7 @@ MCP reads `extensions.virtual` from the schema's field objects. A schema rebuilt
 
 ## Native jobs and set updates
 
-**In source after 3.26.0.** The switches below accept the same values as `transactionTools`. Only literal `true` enables a group. A prefix, `include` or a tool override alone cannot publish it. See the [calling example](/guide/mcp#native-jobs-and-set-updates).
+**Since 3.27.0.** The switches below accept the same values as `transactionTools`. Only literal `true` enables a group. A prefix, `include` or a tool override alone cannot publish it. See the [calling example](/guide/mcp#native-jobs-and-set-updates).
 
 | Example root | Required switches |
 | --- | --- |

@@ -300,7 +300,7 @@ Authentication, CORS and rate limiting remain application responsibilities.
 - The handler captures its options and the document at creation. It never evaluates
   dynamic GraphQL permission rules to filter individual operations.
 
-**In source after 3.26.0.** A gated handler preserves existing `Vary` selectors on Node and Express responses that implement `getHeader`, including `Vary: *`. The host chooses the schema for each request. If a header such as `X-Selection` selects the schema, set `Vary: X-Selection` before calling the handler and include all other selecting headers. A response adapter without `getHeader` must merge selectors itself. Keep selectors and authorization consistent across metadata, GraphQL and MCP.
+**Since 3.27.0.** A gated handler preserves existing `Vary` selectors on Node and Express responses that implement `getHeader`, including `Vary: *`. The host chooses the schema for each request. If a header such as `X-Selection` selects the schema, set `Vary: X-Selection` before calling the handler and include all other selecting headers. A response adapter without `getHeader` must merge selectors itself. Keep selectors and authorization consistent across metadata, GraphQL and MCP.
 
 On a schema replacement, rebuild all handlers against the new original schema and switch them together. Cache documents by selection and authority, revalidate the ETag, refresh the [client](../guide/client#native-jobs-and-set-updates) and explicitly list [MCP tools](../guide/mcp#native-jobs-and-set-updates) again. Equal descriptor bytes can have the same ETag even if permissions or business logic change. Only the current request can establish access.
 
