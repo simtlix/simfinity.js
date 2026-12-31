@@ -391,3 +391,24 @@ it('does not claim a row while a local job occupies the last active slot', async
     await expect.poll(async () => (await owner.read(jobId)).status).toBe('SUCCEEDED');
   } finally { release(); await stop(); }
 });
+
+it('keeps processing another owner while an earlier batch waits for authority', async () => {
+  const db = shared();
+  const worker = node(db, { settings: { ...options, context(owner) {
+    if (owner === 'offline') throw new Error('lookup unavailable');
+    return { owner };
+  } } });
+  const unavailable = await graphql({
+    schema: worker.schema, contextValue: { owner: 'offline' },
+    source: 'mutation { transactionAsync(bestEffort:true, operations:[' +
+      Array(12).fill('{additem:{title:"waiting"}}').join(',') + ']) { jobId } }',
+  });
+  const waiting = unavailable.data.transactionAsync.jobId;
+  const { jobId } = (await worker.submit()).data.transactionAsync;
+  // The idle polling interval should never delay other eligible rows.
+  const stop = worker.start({ pollMs: 10000 });
+  try {
+    await expect.poll(async () => (await worker.read(jobId)).status, { timeout: 2000 }).toBe('SUCCEEDED');
+    expect(await worker.read(waiting, 'offline')).toMatchObject({ status: 'RUNNING', processed: 0, committed: 0 });
+  } finally { await stop(); }
+});

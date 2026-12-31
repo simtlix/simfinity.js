@@ -206,7 +206,7 @@ const run = async (store, options, pending, execute, classifyThrown, operations,
       if (defer) {
         const unavailable = context === undefined && errorCode === 'MUTATION_FAILED';
         const conflict = errorCode === 'TRANSACTION_RETRY_EXCEEDED' && cause instanceof SimfinityError;
-        if ((unavailable || conflict) && await defer(unavailable)) return;
+        if ((unavailable || conflict) && await defer()) return;
       }
       const operationIndex = step?.operationIndex ?? (indexed ? error.operationIndex : undefined);
       const failure = step && claimed ? advance(job, { ...step, committed: false, id: null, errorCode })

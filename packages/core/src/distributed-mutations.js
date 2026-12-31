@@ -132,8 +132,7 @@ export const distributedMutations = ({ store, adapter, model, options, alert, ca
           || job.jobId !== row.parentId || row.operation !== job.operation) unavailable();
         const request = open(key, job);
         const { readyAt, deferrals = 0 } = row;
-        let pause = false;
-        const defer = async unavailable => {
+        const defer = async () => {
           if (deferrals >= 10) return false;
           // Anchor the delay to the store's lease clock, even on skewed hosts.
           // Losing this CAS also ends our attempt. Only the new owner can settle.
@@ -143,7 +142,6 @@ export const distributedMutations = ({ store, adapter, model, options, alert, ca
             ...row, status: 'PENDING', workScope: scope, deferrals: deferrals + 1,
             readyAt: readyAt - leaseMs + elapsed + delay,
           }, token);
-          pause = unavailable;
           return true;
         };
         // Terminal rows no longer qualify for polling. The current status
@@ -152,7 +150,7 @@ export const distributedMutations = ({ store, adapter, model, options, alert, ca
         delete row.workScope;
         reserving = false;
         await execute(row, request, defer);
-        return !pause;
+        return true;
       } catch {
         alert(row);
         return false;
