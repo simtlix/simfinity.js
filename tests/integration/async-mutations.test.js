@@ -30,6 +30,7 @@ for (const mode of ['mongo', 'mongo-transactional', 'postgres']) {
     let connection;
     let pool;
     let schema;
+    let api;
     let alternate;
     const run = async (source, contextValue = actor, target = schema) => {
       const result = await graphql({ schema: target, source, contextValue });
@@ -43,17 +44,26 @@ for (const mode of ['mongo', 'mongo-transactional', 'postgres']) {
     const waitFor = (jobId, expected, ctx, target) => expect.poll(() => status(jobId, ctx, target), { interval: 20, timeout: 5000 })
       .toMatchObject({ jobId, ...expected });
     const rows = () => run('{ items { id name version } }');
+    const progress = (jobId, ctx = actor) => run(`{ mutationJob(jobId:"${jobId}") {
+      status total processed committed results { operationIndex operation id version committed errorCode }
+    } }`, ctx);
 
     beforeAll(async () => {
       const State = new GraphQLEnumType({ name: 'WorkState', values: { OPEN: {}, CLOSED: {} } });
       const Item = new GraphQLObjectType({
-        name: 'WorkItem', extensions: { concurrency: { mode: 'optimistic' } },
+        name: 'WorkItem',
+        extensions: {
+          concurrency: { mode: 'optimistic' },
+          scope: { find: ({ args, context }) => {
+            if (context.onlyName) args.name = { operator: 'EQ', value: context.onlyName };
+          } },
+        },
         fields: { id: { type: GraphQLID }, name: { type: GraphQLString }, state: { type: State } },
       });
       if (sql) pool = new pg.Pool({ connectionString: postgres });
       else connection = await mongoose.createConnection(mongo, { dbName: namespace }).asPromise();
       const adapter = !sql && createMongoAdapter({ referentialIntegrity: mode === 'mongo' ? 'off' : 'transactional' });
-      const api = sql ? createPostgres({ pool, schema: namespace }) : createRuntime(adapter);
+      api = sql ? createPostgres({ pool, schema: namespace }) : createRuntime(adapter);
       const model = connection?.model(Item.name, new mongoose.Schema({ name: String, state: String, version: Number }));
       api.connect(model ?? null, Item, 'item', 'items', controller, null, {
         initialState: State.getValue('OPEN'),
@@ -67,6 +77,7 @@ for (const mode of ['mongo', 'mongo-transactional', 'postgres']) {
         transaction: { types: [Item] },
         asyncMutations: {
           namespace: name,
+          bestEffort: true,
           onError: summary => errors.push(summary),
           ownerKey: async ctx => ctx.grant,
           context: grant => ({ grant, allowed: true, ...refreshed }),
@@ -74,9 +85,10 @@ for (const mode of ['mongo', 'mongo-transactional', 'postgres']) {
       });
       schema = build(namespace);
       alternate = build(`${namespace}_other`);
-      const plugin = auth.createAuthPlugin({ WorkItem: { id: (_, args, ctx) => !ctx.denied }, Mutation: { additem: (_, args, context) => context.allowed } }, {
-        defaultPolicy: 'ALLOW',
-      });
+      const plugin = auth.createAuthPlugin({
+        WorkItem: { id: (_, args, ctx) => !ctx.denied, version: (_, args, ctx) => !ctx.hideVersion },
+        Mutation: { additem: (_, args, context) => context.allowed },
+      }, { defaultPolicy: 'ALLOW' });
       plugin.onSchemaChange({ schema });
       plugin.onSchemaChange({ schema: alternate });
       if (sql) await api.initializeDatabase();
@@ -254,6 +266,163 @@ for (const mode of ['mongo', 'mongo-transactional', 'postgres']) {
       expect(await rows()).toHaveLength(items.length);
       expect(committed).toEqual(['addition', 'revision']);
       expect(events).toEqual(['CREATED', 'UPDATED']);
+    }, 15000);
+
+    test('best effort captures the final committed revision when a hook changes the same record', async () => {
+      controller.onSaved = async (record, args, session, context) => {
+        const id = String(record._id ?? record.id);
+        await api.updateObject('WorkItem', { id, version: 1, name: 'normalized' }, session, context);
+      };
+      try {
+        const jobId = await submit('transactionAsync(bestEffort:true, operations:[{additem:{name:"raw"}}])');
+        await waitFor(jobId, { status: 'SUCCEEDED', committed: 1 });
+        const [{ id }] = await rows();
+        expect(await rows()).toEqual([{ id, name: 'normalized', version: 2 }]);
+        await run(`mutation { updateitem(input:{id:"${id}",version:2,name:"later"}) { version } }`);
+        expect((await progress(jobId)).results).toEqual([
+          { operationIndex: 0, operation: 'additem', id, version: 2, committed: true, errorCode: null },
+        ]);
+      } finally {
+        delete controller.onSaved;
+      }
+    }, 15000);
+
+    test('best effort preserves each written revision across a stale row, a transition and a later edit', async () => {
+      const { id } = await run('mutation { additem(input:{name:"initial"}) { id } }');
+      committed.length = events.length = 0;
+      // A controller can alter the object returned to the caller after the database write.
+      controller.onUpdated = record => { record.version = 77; };
+      controller.onSaved = record => { record.version = 88; };
+      let jobId;
+      try {
+        jobId = await submit(`transactionAsync(bestEffort:true, operations:[
+          {updateitem:{id:"${id}", version:1, name:"revision"}},
+          {updateitem:{id:"${id}", version:1, name:"stale"}},
+          {close_item:{id:"${id}", version:2}},
+          {additem:{name:"addition"}}
+        ])`);
+        await waitFor(jobId, { status: 'PARTIAL', total: 4, committed: 3 });
+        await expect.poll(() => committed).toEqual(['revision', 'close', 'addition']);
+        await expect.poll(() => events).toEqual(['UPDATED', 'UPDATED', 'CREATED']);
+      } finally {
+        delete controller.onUpdated;
+        delete controller.onSaved;
+      }
+      const items = await run('{ items { id name state version } }');
+      expect(items).toHaveLength(2);
+      expect(items).toContainEqual({ id, name: 'revision', state: 'CLOSED', version: 3 });
+      const addition = items.find(row => row.name === 'addition');
+      expect(addition).toMatchObject({ id: expect.any(String), version: 1 });
+      expect(await run(`mutation { updateitem(input:{id:"${id}",version:3,name:"later"}) { version } }`)).toEqual({ version: 4 });
+      expect(await progress(jobId)).toEqual({
+        status: 'PARTIAL', total: 4, processed: 4, committed: 3,
+        results: [
+          { operationIndex: 0, operation: 'updateitem', id, version: 2, committed: true, errorCode: null },
+          { operationIndex: 1, operation: 'updateitem', id: null, version: null, committed: false, errorCode: 'VERSION_CONFLICT' },
+          { operationIndex: 2, operation: 'close_item', id, version: 3, committed: true, errorCode: null },
+          { operationIndex: 3, operation: 'additem', id: addition.id, version: 1, committed: true, errorCode: null },
+        ],
+      });
+    }, 15000);
+
+    test('best effort shows only settled rows during execution and rolls back an onSaved refusal alone', async () => {
+      const hold = Promise.withResolvers();
+      let inside = false;
+      controller.onSaved = async record => {
+        if (record.name !== 'refused') return;
+        inside = true;
+        await hold.promise;
+        throw Object.assign(new Error('private refusal'), { extensions: { status: 400, code: 'INVALID_ITEM' } });
+      };
+      let jobId;
+      try {
+        jobId = await submit(`transactionAsync(bestEffort:true, operations:[
+          {additem:{name:"first"}}, {additem:{name:"refused"}}, {additem:{name:"last"}}
+        ])`);
+        await expect.poll(() => inside, { timeout: 5000 }).toBe(true);
+        const initial = await rows();
+        expect(initial).toEqual([{ id: expect.any(String), name: 'first', version: 1 }]);
+        expect(await progress(jobId)).toEqual({
+          status: 'RUNNING', total: 3, processed: 1, committed: 1,
+          results: [{ operationIndex: 0, operation: 'additem', id: initial[0].id, version: 1, committed: true, errorCode: null }],
+        });
+        expect(committed).toEqual(['first']);
+      } finally {
+        hold.resolve();
+        delete controller.onSaved;
+      }
+      await waitFor(jobId, { status: 'PARTIAL', committed: 2 });
+      expect(await progress(jobId)).toMatchObject({
+        processed: 3, results: [
+          { operationIndex: 0, committed: true },
+          { operationIndex: 1, committed: false, id: null, version: null, errorCode: 'INVALID_ITEM' },
+          { operationIndex: 2, committed: true },
+        ],
+      });
+      expect((await rows()).map(row => row.name).sort()).toEqual(['first', 'last']);
+      await expect.poll(() => committed).toEqual(['first', 'last']);
+      await expect.poll(() => events).toEqual(['CREATED', 'CREATED']);
+    }, 15000);
+
+    test('best effort rechecks current list scope, ID and version grants for every receipt read', async () => {
+      const jobId = await submit('transactionAsync(bestEffort:true, operations:[{additem:{name:"visible"}}])');
+      await waitFor(jobId, { status: 'SUCCEEDED', committed: 1 });
+      const [{ id }] = await rows();
+      const result = async changes => (await progress(jobId, { ...actor, ...changes })).results[0];
+      expect(await result({})).toMatchObject({ id, version: 1 });
+      expect(await result({ hideVersion: true })).toMatchObject({ id, version: null });
+      expect(await result({ denied: true })).toMatchObject({ id: null, version: null });
+      expect(await result({ onlyName: 'other' })).toMatchObject({ id: null, version: null });
+      expect(await result({ onlyName: 'visible' })).toMatchObject({ id, version: 1 });
+      expect(await progress(jobId, other)).toBeNull();
+      await run(`mutation { deleteitem(id:"${id}", version:1) { id } }`);
+      expect(await result({})).toMatchObject({ id: null, version: null });
+    }, 15000);
+
+    test('best effort records every failure when no operation succeeds', async () => {
+      refreshed = { allowed: false };
+      try {
+        const jobId = await submit('transactionAsync(bestEffort:true, operations:[{additem:{name:"one"}},{additem:{name:"two"}}])');
+        await waitFor(jobId, { status: 'FAILED', committed: 0 });
+        expect(await progress(jobId)).toEqual({
+          status: 'FAILED', total: 2, processed: 2, committed: 0,
+          results: [0, 1].map(operationIndex => ({
+            operationIndex, operation: 'additem', id: null, version: null, committed: false, errorCode: 'FORBIDDEN',
+          })),
+        });
+        expect(await rows()).toEqual([]);
+        expect(committed).toEqual([]);
+        expect(events).toEqual([]);
+      } finally {
+        refreshed = undefined;
+      }
+    }, 15000);
+
+    test('best effort refreshes mutation permission between commits', async () => {
+      const original = controller.onSaveCommitted;
+      const attempted = [];
+      controller.onSaving = record => { attempted.push(record.name); };
+      controller.onSaveCommitted = record => {
+        original(record);
+        refreshed = { allowed: false };
+      };
+      try {
+        const jobId = await submit('transactionAsync(bestEffort:true, operations:[{additem:{name:"first"}},{additem:{name:"blocked"}}])');
+        await waitFor(jobId, { status: 'PARTIAL', committed: 1 });
+        expect(await progress(jobId)).toMatchObject({
+          processed: 2, results: [
+            { operationIndex: 0, committed: true, version: 1 },
+            { operationIndex: 1, committed: false, id: null, version: null, errorCode: 'FORBIDDEN' },
+          ],
+        });
+        expect(attempted).toEqual(['first']);
+        expect(committed).toEqual(['first']);
+        expect(await rows()).toEqual([{ id: expect.any(String), name: 'first', version: 1 }]);
+      } finally {
+        controller.onSaveCommitted = original;
+        delete controller.onSaving;
+        refreshed = undefined;
+      }
     }, 15000);
 
     test.each([

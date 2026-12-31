@@ -409,12 +409,26 @@ export interface SQLPlugin<
    * Create inserts once and returns one row on success or no rows on a duplicate ID.
    * Get matches jobId, namespace and ownerKey exactly and returns one job column or no rows.
    * Replace matches the full key, run ID and expected status and returns one row on success.
+   * Only a compiler marked supportsClaims: true receives getMany and claim.
+   * GetMany returns matching job columns for a single owner.
+   * Claim atomically takes one due operation in the given scope using the database clock,
+   * sets the supplied fencing status and lease expiry and returns the new job or no rows.
    */
-  compileMutationJob?(description: Description, operation:
+  compileMutationJob?: ((description: Description, operation:
     | { kind: 'create'; job: MutationJob }
     | { kind: 'get'; key: MutationJobKey }
     | { kind: 'replace'; job: MutationJob; expectedStatus: MutationJob['status'] }
-  ): SQLStatement;
+  ) => SQLStatement) & (
+    | { readonly supportsClaims?: never }
+    | {
+      readonly supportsClaims: true;
+      // A generic overload preserves contextual typing of the original three operations.
+      <D extends Description>(description: D, operation:
+        | { kind: 'getMany'; keys: MutationJobKey[] }
+        | { kind: 'claim'; scope: string; leaseMs: number; status: string }
+      ): SQLStatement;
+    }
+  );
   /**
    * Optional, with `maxRecordBatchValues`: one statement that inserts every row of the operation. The runtime
    * sends a single row through `compileRecord` instead.

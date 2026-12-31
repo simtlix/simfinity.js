@@ -1026,7 +1026,7 @@ describe('output', () => {
 });
 
 describe('GraphQL-only job and set operations', () => {
-  const fixture = ({ asyncMutations = true, sets = true, collisions = false } = {}) => {
+  const fixture = ({ asyncMutations = true, sets = true, collisions = false, bestEffort = false } = {}) => {
     const api = createRuntime({
       createModel: type => ({ name: type.name }),
       assertTransactionModels() {},
@@ -1050,7 +1050,7 @@ describe('GraphQL-only job and set operations', () => {
     return api.createSchema(null, null, null, {
       transaction: { types: [Contact] },
       ...(asyncMutations && {
-        asyncMutations: { namespace: 'test', ownerKey: () => 'single', context: () => ({}) },
+        asyncMutations: { bestEffort, namespace: 'test', ownerKey: () => 'single', context: () => ({}) },
       }),
     });
   };
@@ -1106,6 +1106,7 @@ describe('GraphQL-only job and set operations', () => {
     const expected = toolNames(fixture({ asyncMutations: false, sets: false }), options)
       .filter(name => name !== (options.toolNamePrefix ?? '') + 'mutationJob');
     expect(names(tools)).toEqual(expected);
+    expect(toolNames(fixture({ bestEffort: true }), options)).toEqual(expected);
   });
 
   test('retains application operations that only share a name, prefix or suffix', () => {

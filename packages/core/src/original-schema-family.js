@@ -286,8 +286,10 @@ export const createOriginalFamily = (base, bindings, endpoints, build) => {
     base: issue(base, null),
     memberFor: schema => members.get(schema),
     createVariant(manifest) {
-      if (!configKeys(manifest, ['revision', 'fields']) || typeof manifest.revision !== 'string'
-        || !manifest.revision || !Array.isArray(manifest.fields)) throw invalid('Expected a revision and an output field list');
+      const revision = configKeys(manifest, ['revision', 'fields']) && manifest.revision;
+      if (typeof revision !== 'string' || !revision || !Array.isArray(manifest.fields)) {
+        throw invalid('Expected a revision and an output field list');
+      }
       const extra = new Map();
       const check = checkDeclarations(base);
       for (const field of manifest.fields) {
@@ -309,7 +311,7 @@ export const createOriginalFamily = (base, bindings, endpoints, build) => {
         fields.set(name, { ...output, extensions: { virtual: { mcp: false } } });
         extra.set(owner, fields);
       }
-      return issue(build(extra), manifest.revision);
+      return issue(build(extra, revision), revision);
     },
   });
 };

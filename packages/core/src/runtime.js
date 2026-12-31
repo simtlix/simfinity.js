@@ -9,6 +9,7 @@ import {
 import { changeProbe, createEntityChanges } from './entity-changes.js';
 import { registerChangeFields } from './auth/entity-changes.js';
 import { addSetUpdates } from './update-many.js';
+import { mutationWorkers } from './distributed-mutations.js';
 import { addAsyncMutations, AsyncOperationFailure, readAsyncOptions } from './async-mutations.js';
 import { createAfterCommit } from './after-commit.js';
 import {
@@ -633,13 +634,13 @@ const runtimeState = (adapter) => {
   const afterCommit = createAfterCommit(adapter);
   return { adapter, supportedOperators, supportsReferenceEmptiness, supportsQuantifiers, supportsValuePath,
     supportsElementFrames, supportsEveryOperator, writeFeatures, stateValue, afterCommit,
-    entityChanges: createEntityChanges(afterCommit),
+    entityChanges: createEntityChanges(afterCommit), workers: mutationWorkers(),
     runtimeIdentity: {}, runtimeToken: {} };
 };
 
 // Each executable graph closes over its own registrations and generated inputs. Storage binding,
 // configuration, the transaction token and after-commit handling belong to the one runtime.
-const createSchemaEnvironment = (shared, prepared = null) => {
+const createSchemaEnvironment = (shared, prepared = null, variantRevision = null) => {
   const { adapter, supportedOperators, supportsReferenceEmptiness, supportsQuantifiers, supportsValuePath,
     supportsElementFrames, supportsEveryOperator, writeFeatures, stateValue, afterCommit, runtimeIdentity, runtimeToken } = shared;
   const typesDict = { types: {} };
@@ -1706,7 +1707,7 @@ const setsVersion = (update) => [update, ...Object.entries(update)
 // which the adapter advances; onUpdating
 // cannot set the version, and a result that did not advance it fails with DATABASE_ERROR.
 const onUpdateSubject = async (Model, gqltype, controller, args, session, linkToParent, context,
-  recordChecked = false, { expectedVersion, observedVersion, record } = {}) => {
+  recordChecked = false, { expectedVersion, observedVersion, record } = {}, capture) => {
   afterCommit.validate(controller);
   const versioned = isProtected(gqltype);
   const materializedModel = await materializeModel(args, gqltype, linkToParent, 'UPDATE', session);
@@ -1776,6 +1777,8 @@ const onUpdateSubject = async (Model, gqltype, controller, args, session, linkTo
       throw unadvancedVersionError(gqltype.name, objectId);
     }
   }
+  // Save the write identity before a child or post-write hook can change the result.
+  capture?.(result);
 
   if (materializedModel.collectionFields) {
     // Children link to, and are owned through, the parent's stored key, as when a new parent is
@@ -1794,7 +1797,7 @@ const onUpdateSubject = async (Model, gqltype, controller, args, session, linkTo
 
 // A protected type's version is captured before the action can change `args`, and checked on the
 // plain pre-read record before the from-state check, which reads `state` from that record (#98).
-const onStateChanged = async (Model, gqltype, controller, args, session, actionField, context) => {
+const onStateChanged = async (Model, gqltype, controller, args, session, actionField, context, capture) => {
   afterCommit.validate(controller);
   const versioned = isProtected(gqltype);
   const expectedVersion = versioned ? assertVersionInput(args.version) : undefined;
@@ -1813,7 +1816,7 @@ const onStateChanged = async (Model, gqltype, controller, args, session, actionF
 
     args.state = stateValue(actionField.to);
     let result = await onUpdateSubject(Model, gqltype, controller, args, session, null, context, true,
-      versioned ? { expectedVersion, observedVersion, record: storedModel } : undefined);
+      versioned ? { expectedVersion, observedVersion, record: storedModel } : undefined, capture);
     result = adapter.toObject(result);
     result.state = actionField.to.value;
     return result;
@@ -1821,7 +1824,7 @@ const onStateChanged = async (Model, gqltype, controller, args, session, actionF
   throw new SimfinityError(`Action is not allowed from state ${storedModel.state}`, 'BAD_REQUEST', 400);
 };
 
-const onSaveObject = async (Model, gqltype, controller, args, session, linkToParent, context) => {
+const onSaveObject = async (Model, gqltype, controller, args, session, linkToParent, context, capture) => {
   afterCommit.validate(controller);
   const materializedModel = await materializeModel(args, gqltype, linkToParent, 'CREATE', session);
   if (typesDict.types[gqltype.name].stateMachine) {
@@ -1842,6 +1845,7 @@ const onSaveObject = async (Model, gqltype, controller, args, session, linkToPar
 
   if (linkToParent) linkToParent(newObject);
   let result = await adapter.saveRecord(Model, newObject, session);
+  capture?.(result);
   result = adapter.toObject(result);
 
   if (materializedModel.collectionFields) {
@@ -2074,17 +2078,17 @@ const preReadTopLevel = async (Model, gqltype, { id, version }, advances, contex
 // { id, version } for a protected type; every other operation takes its attempt's copy of the input.
 // The runner captures the version precondition from those args: an update or delete through
 // preReadTopLevel, a transition through onStateChanged. No caller captures it a second time.
-const runOperation = async ({ Model, gqltype, controller }, operation, attemptArgs, session, context,
+const runOperation = async ({ Model, gqltype, controller, capture }, operation, attemptArgs, session, context,
   actionField = null, actionName) => {
   let record;
   switch (operation) {
     case operations.SAVE:
-      record = await onSaveObject(Model, gqltype, controller, attemptArgs, session, null, context);
+      record = await onSaveObject(Model, gqltype, controller, attemptArgs, session, null, context, capture);
       break;
     case operations.UPDATE: {
       const precondition = isProtected(gqltype)
         ? await preReadTopLevel(Model, gqltype, attemptArgs, true, context, session) : undefined;
-      record = await onUpdateSubject(Model, gqltype, controller, attemptArgs, session, null, context, false, precondition);
+      record = await onUpdateSubject(Model, gqltype, controller, attemptArgs, session, null, context, false, precondition, capture);
       break;
     }
     case operations.DELETE: {
@@ -2097,7 +2101,7 @@ const runOperation = async ({ Model, gqltype, controller }, operation, attemptAr
       break;
     }
     case operations.STATE_CHANGED:
-      record = await onStateChanged(Model, gqltype, controller, attemptArgs, session, actionField, context);
+      record = await onStateChanged(Model, gqltype, controller, attemptArgs, session, actionField, context, capture);
       break;
     default:
       return null;
@@ -4214,7 +4218,10 @@ const readSchemaOptions = (options, includedMutationTypes, includedCustomMutatio
     throw invalidSchemaOptions('includedCustomQueries must be an array of strings, null or undefined');
   }
   const transaction = readTransactionConfig(options.transaction, includedMutationTypes, includedCustomMutations);
-  return { includedCustomQueries, transaction, entityChanges, asyncMutations: readAsyncOptions(options.asyncMutations) };
+  const asyncMutations = readAsyncOptions(options.asyncMutations);
+  if (asyncMutations?.bestEffort && !transaction) throw invalidSchemaOptions('asyncMutations.bestEffort requires a transaction');
+  if (asyncMutations?.distributed) asyncMutations.distributed.variantRevision = variantRevision;
+  return { includedCustomQueries, transaction, entityChanges, asyncMutations };
 };
 
 // The types whose collections a transaction's references count (planReferences, item 4): every type
@@ -4401,17 +4408,9 @@ const resolveTransactionResultId = (item, args, context, info) => {
   });
 };
 
-// Runs a non-empty operation list of a transaction field and returns one result per operation, `{ id,
-// [key]: record }`, where the record of a delete of a missing record and its id are null. Before the
-// transaction: the limits are read once, then come the operation count, the model affinity check, the
-// nested entries of the whole list, counted on what GraphQL coerced so that a list past the limit fails as
-// a root past it does, the input walk, the references and the roots the Mutation type that runs the
-// transaction exposes. Then one owned transaction runs the list, retries included; each
-// attempt works on its own copy of the snapshot, with an execution state on its session for the limits and
-// the joint nested budget. When the error of an operation of the final attempt ends the transaction, the
-// resolver reports it with that operation's position (decorateOperationError); every other error is
-// reported as it is.
-const executeTransaction = async (transactionState, operationList, parent, context, info, finish) => {
+// Validate the whole batch even when its steps will own separate transactions.
+// Reference planning mutates only this disposable snapshot, never the retained input.
+const prepareTransaction = (transactionState, operationList) => {
   const limits = Object.freeze({
     maxNestedOperations: getMaxNestedOperations(), maxTransactionOperations: getMaxTransactionOperations(),
   });
@@ -4424,6 +4423,21 @@ const executeTransaction = async (transactionState, operationList, parent, conte
   const snapshot = snapshotTransaction(steps, operationList);
   // Once, on the snapshot, which it changes in place: `$$` literals lose a `$` before any attempt copies them.
   const referencePlan = planReferences(snapshot, transactionState, referenceRegistry);
+  return { limits, steps, snapshot, referencePlan };
+};
+
+// Runs a non-empty operation list of a transaction field and returns one result per operation, `{ id,
+// [key]: record }`, where the record of a delete of a missing record and its id are null. Before the
+// transaction: the limits are read once, then come the operation count, the model affinity check, the
+// nested entries of the whole list, counted on what GraphQL coerced so that a list past the limit fails as
+// a root past it does, the input walk, the references and the roots the Mutation type that runs the
+// transaction exposes. Then one owned transaction runs the list, retries included; each
+// attempt works on its own copy of the snapshot, with an execution state on its session for the limits and
+// the joint nested budget. When the error of an operation of the final attempt ends the transaction, the
+// resolver reports it with that operation's position (decorateOperationError); every other error is
+// reported as it is.
+const executeTransaction = async (transactionState, operationList, parent, context, info, finish, capture) => {
+  const { limits, steps, snapshot, referencePlan } = prepareTransaction(transactionState, operationList);
   // The plan's positions by operation index, in plan order, so that each operation reads only its own.
   const referencesOf = new Map();
   for (const position of referencePlan) {
@@ -4480,7 +4494,7 @@ const executeTransaction = async (transactionState, operationList, parent, conte
         // As the roots, the nested limit comes before the pre-read, so it wins over an early VERSION_CONFLICT.
         assertRemainingNestedBudget(gqltype, input, state);
         assertCollectionWrites(gqltype, input);
-        return runOperation({ Model, gqltype, controller }, entry.operation, input, session, context,
+        return runOperation({ Model, gqltype, controller, capture }, entry.operation, input, session, context,
           entry.actionField ?? null, entry.actionName);
       };
       const results = [];
@@ -4605,10 +4619,10 @@ const buildTransaction = ({ name, types }, query, mutation, shadowedRoots) => {
     recordVersionRef: RecordVersionRef,
     resolveId: resolveTransactionResultId,
     // An empty list runs nothing: no transaction and no affinity check.
-    async resolve(parent, args, context, info, finish) {
+    async resolve(parent, args, context, info, finish, capture) {
       const { operations: list } = args;
       if (list.length === 0) return [];
-      return executeTransaction(state, list, parent, context, info, finish);
+      return executeTransaction(state, list, parent, context, info, finish, capture);
     },
   });
   const valueTypes = getNamedType(field.args.operations.type).getFields();
@@ -4754,13 +4768,34 @@ const createSchema = (includedQueryTypes, includedMutationTypes, includedCustomM
     materializeModel, assertQueryConditions, afterCommit,
   });
   if (sets) mutation = sets;
+  let startWorker;
   if (asyncMutations) {
     const models = Object.values(typesDict.types).map(type => type.model).filter(Boolean);
-    ({ query, mutation } = addAsyncMutations({ query, mutation, adapter, models, options: asyncMutations, hasApplicationResolver, classifyThrown }));
+    ({ query, mutation, startWorker } = addAsyncMutations({
+      query, mutation, adapter, models, options: asyncMutations, hasApplicationResolver, classifyThrown, versioned: reserveVersionNames,
+      // A post-write hook can write the same row again in this session.
+      // Read the final revision here, never from a mutable hook result or a later poll.
+      async batchIdentity(typeName, id, session) {
+        const { gqltype, model } = typesDict.types[typeName];
+        if (id == null || !isProtected(gqltype)) return { id };
+        const row = await adapter.getById(model, id, session, { plain: true, projection: { version: 1 } });
+        return row ? { id, version: readStoredVersion(row.version, { typeName, id }) } : { id: null };
+      },
+      validateBatch(list) {
+        const { steps, referencePlan } = prepareTransaction(built.state, list);
+        if (referencePlan.length) {
+          throw new SimfinityError('Independent operations cannot reference earlier results', 'INVALID_OPERATION_REFERENCE', 400);
+        }
+        return steps.map(({ index, key, entry }) => ({
+          operationIndex: index, operation: key, typeName: entry.type.gqltype.name,
+        }));
+      },
+    }));
   }
   const subscription = entityChanges && buildSubscription(query, mutation, changeFields);
   const schema = constructSchema(query, mutation, reserveVersionNames, subscription);
   if (asyncMutations || sets) registerNativeSchema(schema);
+  if (startWorker) shared.workers.register(schema, startWorker(schema));
   if (subscription) registerChangeFields(schema);
   if (built) recordTransactionState(built.field, built.state);
   captureSchemaRegistrations(schema, Object.values(typesDict.types).map((entry) => ({
@@ -5116,6 +5151,7 @@ function formatArgs(argsArray) {
     configureMutationLimits,
     configureAfterCommit: afterCommit.configure,
     configureEntityChanges: shared.entityChanges.configure,
+    startMutationWorker: shared.workers.start,
     connect,
     addNoEndpointType,
     createSchema,
@@ -5184,13 +5220,13 @@ const withSchemaVariants = (api, shared, outputBindings) => {
         controller: entry.controller, stateMachine: declarations.copy(entry.stateMachine, type => type),
       }));
       const endpoints = new Set(entries.filter(entry => entry.endpoint).map(entry => entry.gqltype.name));
-      family = createOriginalFamily(original, bindings, endpoints, extra => {
+      family = createOriginalFamily(original, bindings, endpoints, (extra, revision) => {
         const graph = declarations.fork();
         for (const fields of extra.values()) {
           for (const field of fields.values()) graph.capture(field.type);
         }
         const remap = graph.instantiate(extra);
-        const member = createSchemaEnvironment(shared, original);
+        const member = createSchemaEnvironment(shared, original, revision);
         for (const entry of entries) {
           member.installRegistration({ ...entry, gqltype: remap(entry.gqltype) });
         }

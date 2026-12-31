@@ -235,6 +235,7 @@ const coreSource = `import assert from 'node:assert/strict';
   });
   const runtime = createRuntime(adapter);
   assert.equal(typeof runtime.configureEntityChanges, 'function');
+  assert.equal(typeof runtime.startMutationWorker, 'function');
   runtime.connect(null, type, 'coreBook', 'coreBooks');
   assert.equal(runtime.registerQuery, undefined);
   runtime.registerCustomQuery('coreRead', '', null, GraphQLString, (...args) => {
@@ -504,6 +505,7 @@ const sqlSource = `import assert from 'node:assert/strict';
   };
   const api = createSQL({ plugin });
   assert.equal(typeof api.configureEntityChanges, 'function');
+  assert.equal(typeof api.startMutationWorker, 'function');
   api.connect(null, book, 'sqlBook', 'sqlBooks');
   assert.equal(api.registerQuery, undefined);
   api.registerCustomQuery('sqlRead', '', undefined, GraphQLString, (...args) => {
@@ -665,6 +667,7 @@ const postgresSource = `import assert from 'node:assert/strict';
   assert.notEqual(api.configureAfterCommit, configureAfterCommit);
   assert.equal(typeof configureEntityChanges, 'function');
   assert.equal(typeof api.configureEntityChanges, 'function');
+  assert.equal(typeof api.startMutationWorker, 'function');
   assert.notEqual(api.configureEntityChanges, configureEntityChanges);
   assert.throws(() => configureAfterCommit({ onError: 42 }), (error) => error.getCode() === 'INVALID_AFTER_COMMIT_OPTIONS');
   api.connect(null, bookType, 'postgresBook', 'postgresBooks');
@@ -825,6 +828,7 @@ const mongoSource = `import assert from 'node:assert/strict';
   assert.equal(typeof simfinity.configureAfterCommit, 'function');
   assert.equal(legacyEntry.configureAfterCommit, simfinity.configureAfterCommit);
   assert.equal(typeof simfinity.configureEntityChanges, 'function');
+  assert.equal(typeof simfinity.startMutationWorker, 'function');
   assert.equal(legacyEntry.configureEntityChanges, simfinity.configureEntityChanges);
   assert.throws(() => simfinity.configureAfterCommit({ onError: 42 }), (error) => error.getCode() === 'INVALID_AFTER_COMMIT_OPTIONS');
   assert.equal(simfinity.registerQuery, undefined);
@@ -1626,6 +1630,26 @@ const plugin: SQLPlugin<Configuration, Client, Description> = {
     async query(configuration, statement, client) { return { rows: [{ token: configuration.token, text: statement.text, active: client?.active }] }; },
   },
 };
+// A 3.25.1 compiler only handles these three operations. Unannotated plugins keep the same contextual type.
+type LocalJob = { kind: 'create' | 'get' | 'replace' };
+const localJobs = (description: Description, operation: LocalJob) => ({ text: description.dialect + operation.kind });
+const localPlugin: typeof plugin = { ...plugin, compileMutationJob: localJobs };
+const inferredPlugin: typeof plugin = {
+  ...plugin,
+  compileMutationJob(description, operation) { return localJobs(description, operation); },
+};
+const withClaims = { supportsClaims: true as const };
+const allJobs = (description: Description, operation: LocalJob | { kind: 'getMany' | 'claim' }) => ({ text: operation.kind });
+const distributedPlugin: typeof plugin = { ...plugin, compileMutationJob: Object.assign(allJobs, withClaims) };
+// @ts-expect-error An opt-in compiler must handle getMany and claim as well.
+const incompleteClaims: typeof plugin = { ...plugin, compileMutationJob: Object.assign(localJobs, withClaims) };
+// @ts-expect-error A plugin without a checked capability only accepts the original three operations.
+plugin.compileMutationJob?.(plugin.describeSchema(plan), { kind: 'getMany', keys: [] });
+if (plugin.compileMutationJob?.supportsClaims) {
+  plugin.compileMutationJob(plugin.describeSchema(plan), { kind: 'claim', scope: 'test', leaseMs: 5000, status: 'token' });
+  plugin.compileMutationJob(plugin.describeSchema(plan), { kind: 'getMany', keys: [] });
+}
+void [localPlugin, inferredPlugin, distributedPlugin, incompleteClaims];
 // Optional members of later releases; the 3.5.9-shaped plugin above keeps compiling without them.
 const batchPlugin: SQLPlugin<Configuration, Client, Description> = {
   ...plugin,
@@ -2465,6 +2489,18 @@ api.createSchema(null, null, null, { includedCustomQueries: [1] });
 api.createSchema(null, null, null, { includedCustomQuery: ['withInput'] });
 const transactionType = new GraphQLObjectType({ name: 'TransactionItem', fields: { text: { type: GraphQLString } } });
 api.createSchema(null, null, null, { transaction: { types: [transactionType] } });
+api.createSchema(null, null, null, {
+  transaction: { types: [transactionType] },
+  asyncMutations: { namespace: 'catalog', bestEffort: true, ownerKey: () => 'single', context: () => ({}) },
+});
+const batchOption: Equals<AsyncMutationOptions['bestEffort'], boolean | undefined> = true;
+const durable: AsyncMutationOptions['distributed'] = { revision: 'v1', key: new Uint8Array(32) };
+const stopWorker: () => Promise<void> = api.startMutationWorker(schema, { pollMs: 500, leaseMs: 60000 });
+void [durable, stopWorker];
+// @ts-expect-error A string is not a binary encryption key.
+const invalidWorker: AsyncMutationOptions['distributed'] = { revision: 'v1', key: 'secret' };
+const stepStatus: import('@simtlix/simfinity-core').MutationJob['status'] = 'RUNNING:2';
+void [batchOption, stepStatus];
 api.createSchema(null, null, null, { includedCustomQueries: [], transaction: { name: 'batch', types: [transactionType] } });
 api.createSchema(null, null, null, { transaction: null });
 // @ts-expect-error A transaction lists GraphQL object types, not their names.

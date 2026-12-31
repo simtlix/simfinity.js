@@ -1,11 +1,31 @@
-import { GraphQLID, GraphQLInt, GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
+import { GraphQLBoolean, GraphQLID, GraphQLInt, GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
 import { requireNativeAuth } from './auth/native.js';
 import { checkList, listDocuments } from './entity-changes.js';
+import { RecordVersion } from './record-version.js';
 
-// A committed ID is a candidate, not an enduring read grant. Resolve it
-// only when selected, with this poll's schema, field permissions and scope.
-export const createJobResults = (query, hasResolver) => {
-  const lists = listDocuments(query, hasResolver);
+// A receipt is not an enduring read grant. Selecting the historical version
+// requires current permission for both id and version on the same visible row.
+// A denied version must not mask a separately authorized ID.
+const resolveCandidate = (lists, field) => async (item, args, context, { schema }) => {
+  requireNativeAuth(schema);
+  const { operation, typeName, id } = item;
+  if (typeof id !== 'string' || !id || item[field] == null) return null;
+  const root = schema.getMutationType()?.getFields()[operation];
+  const marker = root?.extensions.simfinityMutation;
+  const list = lists.get(typeName);
+  if (!list || root?.type !== list.type || marker?.typeName !== typeName
+    || !['save', 'update', 'state_changed'].includes(marker.operation)) return null;
+  try {
+    const match = await checkList(schema, list.document, context, { id }, true);
+    return match ? item[field] : null;
+  } catch {
+    // A permission failure, a failed read and an absent record are
+    // indistinguishable. Never return driver or policy error details.
+    return null;
+  }
+};
+
+export const createJobResults = (query, hasResolver, bestEffort, versioned) => {
   const result = new GraphQLObjectType({
     name: 'MutationJobResult',
     fields: {
@@ -14,29 +34,24 @@ export const createJobResults = (query, hasResolver) => {
       id: {
         type: GraphQLID,
         description: 'The current scoped record ID, or null if unavailable.',
-        async resolve({ operation, typeName, id }, args, context, { schema }) {
-          requireNativeAuth(schema);
-          if (typeof id !== 'string' || !id) return null;
-          const root = schema.getMutationType()?.getFields()[operation];
-          const marker = root?.extensions.simfinityMutation;
-          const list = lists.get(typeName);
-          if (!list || root?.type !== list.type || marker?.typeName !== typeName
-            || !['save', 'update', 'state_changed'].includes(marker.operation)) return null;
-          try {
-            const match = await checkList(schema, list.document, context, { id }, true);
-            return match ? id : null;
-          } catch {
-            // A permission failure, a failed read and an absent record are
-            // indistinguishable. Never return driver or policy error details.
-            return null;
-          }
-        },
+        resolve: resolveCandidate(listDocuments(query, hasResolver), 'id'),
       },
+      ...(bestEffort && {
+        committed: { type: GraphQLBoolean },
+        errorCode: { type: GraphQLString },
+        ...(versioned && { version: {
+          type: RecordVersion,
+          description: 'The revision written by this independent operation, if still authorized.',
+          resolve: resolveCandidate(listDocuments(query, hasResolver, true), 'version'),
+        } }),
+      }),
     },
   });
   return {
     type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(result))),
-    description: 'Top-level record operations in commit order. Set updates report counts separately.',
-    resolve: job => job.status === 'SUCCEEDED' ? job.results ?? [] : [],
+    description: bestEffort
+      ? 'Top-level record operations in order. Independent batches include settled failures.'
+      : 'Top-level record operations in commit order. Set updates report counts separately.',
+    resolve: job => job.status === 'SUCCEEDED' || job.bestEffort ? job.results ?? [] : [],
   };
 };

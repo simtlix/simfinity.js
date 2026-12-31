@@ -84,7 +84,8 @@ test.each(['extended', 'standard'])('recognizes numbered set types under %s intr
   expect(client.getAvailableTransitions('book')).toEqual([]);
   expect(await client.customMutation('updateManyLabels')).toBe('custom');
 });
-test.each(['extended', 'standard'])('keeps set writes and job handles out of inferred transitions under %s introspection', async introspection => {
+const jobSchemas = [['extended', false], ['standard', false], ['extended', true], ['standard', true]];
+test.each(jobSchemas)('keeps job handles out of inferred transitions under %s, bestEffort %s', async (introspection, bestEffort) => {
   const adapter = createOptimisticMemoryAdapter();
   adapter.mutationJobs = () => ({});
   adapter.updateMany = () => { throw new Error('Unexpected set write'); };
@@ -103,7 +104,7 @@ test.each(['extended', 'standard'])('keeps set writes and job handles out of inf
   }), 'task', 'tasks');
   const schema = runtime.createSchema(null, null, null, {
     transaction: { name: 'saveBooks', types: [Book] },
-    asyncMutations: { namespace: 'test', ownerKey: () => 'single', context: () => ({}) },
+    asyncMutations: { bestEffort, namespace: 'test', ownerKey: () => 'single', context: () => ({}) },
   });
   auth.createAuthPlugin({}, { defaultPolicy: 'ALLOW' }).onSchemaChange({ schema });
   const client = new SimfinityClient('/g', { introspection, fetch: schemaFetch(schema) });
@@ -125,6 +126,7 @@ test.each(['extended', 'standard'])('keeps set writes and job handles out of inf
   expect(await client.delete('book', id, 'id')).toEqual({ id });
   expect(await client.transaction([{ addbook: { title: 'next' } }], 'addbook { title }', { name: 'saveBooks' }))
     .toEqual([{ addbook: { title: 'next' } }]);
+  expect(client.getMutations().saveBooksAsync.args.some(arg => arg.name === 'bestEffort')).toBe(bestEffort);
 });
 test('transforms protected child deletes even when that child has no mutation roots', async () => {
   const fixture = clientWriteSchema();

@@ -31,7 +31,7 @@ test.each([
   const { runtime, Book } = fixture(build());
   const schema = runtime.createSchema(null, null, null, {
     transaction: { name: 'saveBooks', types: [Book] },
-    asyncMutations: { namespace: 'test', ownerKey: () => 'single', context: () => ({}) },
+    asyncMutations: { bestEffort: true, namespace: 'test', ownerKey: () => 'single', context: () => ({}) },
   });
   const descriptor = buildClientDescriptor(schema);
   expect(JSON.stringify(descriptor)).not.toMatch(/ownerKey|workspace|actorId|tenantId/);
@@ -52,6 +52,9 @@ test.each([
       args: expect.arrayContaining([...mutation[source].args, expect.objectContaining({ name: 'idempotencyKey', type: 'ID' })]),
     });
   }
+  expect(mutation.saveBooksAsync.args.find(arg => arg.name === 'bestEffort')).toMatchObject({
+    type: 'Boolean!', hasDefault: true, defaultValue: 'false',
+  });
   expect(mutation.saveBooks).toMatchObject({ operation: 'transaction', type: null });
   expect(mutation.reportAsync.operation).toBe('customMutation');
   expect(mutation.updateManyNotes.operation).toBe('customMutation');

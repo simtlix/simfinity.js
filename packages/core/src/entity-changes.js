@@ -4,6 +4,7 @@ import {
 } from 'graphql';
 import { authorizeChanges } from './auth/entity-changes.js';
 import { ForbiddenError } from './auth/errors.js';
+import { isVersionField } from './record-version.js';
 import { discardThenable, isThenable } from './auth/thenable.js';
 import SimfinityError from './errors/simfinity.error.js';
 
@@ -81,7 +82,7 @@ const publisher = (config) => {
 
 // Pick only actual generated lists of this schema. The sort applies id path authorization even
 // on an empty list. A masked, custom or non-queryable identity cannot prove membership.
-export const listDocuments = (query, hasResolver) => {
+export const listDocuments = (query, hasResolver, includeVersion = false) => {
   const lists = new Map();
   for (const field of Object.values(query.getFields())) {
     const marker = field.extensions?.simfinityQuery;
@@ -90,8 +91,9 @@ export const listDocuments = (query, hasResolver) => {
     const id = type.getFields().id;
     if (type.name !== marker.typeName || getNullableType(id?.type) !== GraphQLID || hasResolver(type, 'id')
       || id.extensions?.queryable === false) continue;
+    if (includeVersion && (!isVersionField(type.getFields().version) || hasResolver(type, 'version'))) continue;
     const document = parse(`query Visible {
-      rows: ${field.name}(sort:{terms:[{field:"id",order:ASC}]}, pagination:{page:1,size:1}) { id }
+      rows: ${field.name}(sort:{terms:[{field:"id",order:ASC}]}, pagination:{page:1,size:1}) { id${includeVersion ? ' version' : ''} }
     }`);
     lists.set(type.name, { type, document });
   }

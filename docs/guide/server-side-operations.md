@@ -71,11 +71,141 @@ Append `Async` to a generated add, update, delete, state action, set update or t
 
 The original arguments keep their types. The extra `idempotencyKey: ID` is optional. Generate a UUIDv4 with `crypto.randomUUID()` once per logical action and keep it until you receive the handle. If the HTTP response gets lost, resubmit the **same** operation and variables with that key. Omitting it creates an independent job every time. Explicit null and malformed keys fail with `INVALID_INPUT`.
 
-- A unique insert claims the submission key within the namespace and owner key. Concurrent requests and retries return the same job ID while the receipt exists. The accepting server alone schedules the work. If the insert reply is lost, that server continues only after verifying its own pending receipt, including the execution ID. A retry that finds an existing receipt recovers the handle without scheduling it again.
-- Reusing a submission key for another source operation or different coerced input returns `IDEMPOTENCY_CONFLICT`. Input object order and response selections do not matter. List order and omitted versus null values do. Use stable plain-data scalar values. The store retains the owner key, a derived identifier and a request fingerprint. It never stores the client's `idempotencyKey`, inputs, credentials, documents or raw exceptions.
+- A unique insert claims the submission key within the namespace and owner key. Concurrent requests and retries return the same job ID while the receipt exists. By default, the accepting server alone schedules the work. If the insert reply is lost, that server continues only after verifying its own pending receipt, including the execution ID. A retry that finds an existing receipt recovers the handle without scheduling it again.
+- Reusing a submission key for another source operation or different coerced input returns `IDEMPOTENCY_CONFLICT`. Input object order and response selections do not matter. List order and omitted versus null values do. Use stable plain-data scalar values. The store retains the owner key, a derived identifier and a request fingerprint. Local execution keeps the input and submission key in memory only. [Distributed batches](#run-independent-operations-across-servers) store the request encrypted. Neither mode stores the HTTP request, context or raw exceptions.
 - A retry still requires current submission permission. Polling requires a current authenticated owner and field grants. An unknown ID or another owner's ID returns null. A new key after a timeout can duplicate the business operation. Reconcile before starting a new action.
 
+### Commit independent operations
+
+**In source after 3.25.1.** Use this mode for an import where accepting the first row is useful even when the next row fails. Keep the default atomic transaction for dependent steps such as a debit and a credit. For one uniform patch by filter, consider a [set update](#update-a-matching-set) instead.
+
+Enable `bestEffort` inside the server's `asyncMutations` options. It requires a configured transaction. Review the grants for each participating operation before enabling it. Here `Serie` is a registered [optimistically protected type](./concurrency) with a writable `name`.
+
+```js
+const schema = api.createSchema(null, null, null, {
+  transaction: { types: [Serie] },
+  asyncMutations: {
+    namespace: 'catalog-import-v1',
+    bestEffort: true,
+    ownerKey: context => context.principal.key,
+    context: key => loadAuthorizedContext(key),
+  },
+});
+```
+
+Install the native authorization plugin as above. Only the generated asynchronous transaction accepts `bestEffort: Boolean! = false`. A renamed transaction such as `importSeries` exposes the option on `importSeriesAsync`. Synchronous transactions stay atomic. Omission and explicit false have the same meaning and the same request fingerprint as before. Changing the mode with the same submission key raises `IDEMPOTENCY_CONFLICT`.
+
+```graphql
+mutation Import($key: ID!, $id: ID!, $revision: RecordVersion!) {
+  transactionAsync(bestEffort: true, idempotencyKey: $key, operations: [
+    { addserie: { name: "First" } }
+    { updateserie: { id: $id, version: $revision, name: "Revised" } }
+    { addserie: { name: "Last" } }
+  ]) { jobId }
+}
+query ImportProgress($job: ID!) {
+  mutationJob(jobId: $job) {
+    status total processed committed errorCode
+    results { operationIndex operation committed errorCode id version }
+  }
+}
+```
+
+If the update fails with a visible version conflict and both inserts succeed, the final status is `PARTIAL`, with `total: 3`, `processed: 3` and `committed: 2`. Entries 0 and 2 have the new IDs and version 1 when visible. Entry 1 has `committed: false`, `errorCode: "VERSION_CONFLICT"`, and null ID and version.
+
+The remaining rules in this section describe sequential execution. [Distributed batches](#run-independent-operations-across-servers) also check the same permissions and limits, but completion can arrive out of order.
+
+**Admission and execution**
+
+- GraphQL validates the entire request. The server checks the whole operation and nested input counts and rejects references to other entries such as `$0` before accepting work. The usual `$$` escape still works in ID positions. Keep batches bounded. The default top-level limit is 100.
+- One accepting process runs entries sequentially. Each entry rebuilds and checks its owner's authority. The async grant sees the original batch and mode. The synchronous transaction grant sees only the current operation. Each generated operation runs its usual grants, middleware, validators, controllers, state changes and concurrency checks. Keep application write ownership checks in place.
+- Each operation and its nested changes share one transaction. A failure rolls back just that transaction. A retryable abort retries just that operation. Nested changes added at runtime consume that transaction's budget. Committed callbacks and change events follow each successful commit. Later entries observe earlier commits and can also observe concurrent edits.
+- Grant read access to each receipt field explicitly. A protected non-delete result uses a point read in the same session after the hooks finish, so the stored version includes any further edits in that transaction. At poll time each selected ID or version requires a current scoped list lookup with entity ID access. Version also requires entity version access. A later edit cannot change the stored revision. An inaccessible or missing record returns null. The version field exists only on enabled schemas with managed versions. Unprotected records and deletes have no managed revision.
+
+**Progress and recovery**
+
+| Field | Meaning for independent operations |
+| --- | --- |
+| `processed` | Length of the confirmed prefix of `results`, including failures. Zero before the first outcome. Null for an atomic submission. |
+| `committed` | Count of confirmed record writes. A successful delete has a null ID. A missing delete is processed with `committed: false` and no error. |
+| `results` | One entry per settled top-level operation in original order. Use the zero-based index to match a row. Check the entry's error code for a refusal. A claim failure can instead set the job's error code before any row starts. |
+| `status` | `SUCCEEDED` when all entries finished without errors, `PARTIAL` for mixed outcomes and `FAILED` when all failed or the server failed to claim the job. `RUNNING` and `UNKNOWN` show only the confirmed prefix. |
+
+The successful outcome and its business changes commit together. A failure advances the receipt only if it still points to that operation. A lost commit reply cannot erase the confirmed prefix. If the server cannot establish the next outcome it stops and reports a persistence alert. A restart never replays the unconfirmed suffix. Another process may still be executing a job shown as `UNKNOWN`. Reconcile with authoritative reads before deciding whether to submit anything again. A new key represents a new action. There is no automatic resume, cancellation or failed-only retry.
+
+Use compatible schemas and options on every node reading the same namespace. Upgrade all readers first or use a fresh namespace. The existing store replaces the bounded receipt at each step. Custom adapters must compare the full run and expected status token, including intermediate `RUNNING:<processed>` values, and persist the successful replacement in the supplied session. MongoDB and PostgreSQL need no additional collection or table for this mode.
+
+### Run independent operations across servers
+
+**In source after 3.25.1.** Choose this additional host option only for independent operations that may run concurrently and finish in any order. Each participating server uses the same database, original schema, namespace, revision and secret. One server can both accept and execute jobs. Adding servers requires no assignment service.
+
+```js
+// Read the same dedicated, randomly generated 32 bytes on each server.
+// Load them from protected server configuration. Keep them out of source code.
+const schema = api.createSchema(null, null, null, {
+  transaction: { types: [Serie] },
+  asyncMutations: {
+    namespace: 'catalog-import-distributed',
+    ownerKey: context => context.principal.key,
+    context: key => loadAuthorizedContext(key),
+    bestEffort: true,
+    distributed: { revision: 'catalog-import-v1', key: batchEncryptionKey },
+  },
+});
+
+// After database initialization and native authorization on this schema
+const stop = api.startMutationWorker(schema, { pollMs: 500, leaseMs: 60000 });
+
+// In the host's shutdown handler, before closing the database
+async function stopImports() {
+  await stop();
+}
+```
+
+Use the same [GraphQL submission and progress query](#commit-independent-operations). Only requests explicitly setting `bestEffort: true` use distributed execution on this schema. Synchronous operations, atomic batches and individual asynchronous mutations retain their behavior. Keep dependent writes together in one atomic transaction. An independent entry can include its own nested writes. Two entries editing the same record can race, so use protected versions and handle conflicts.
+
+**Admission and authority**
+
+- Admission commits one parent and one pending row per operation together in the existing job store. The server returns a handle after admission. An accepting process can exit without losing the pending work. If no worker is running, the work waits in the database.
+- The parent stores the operation input, original positions and optional submission key in an authenticated, encrypted envelope. The serialized request is limited to 4 MiB before encryption and the normal operation limits still apply. Use simple scalar data, dates and big integers. The envelope uses Node's V8 serialization and AES-256-GCM. Keep the Node runtime compatible across the fleet. Database metadata includes the namespace, non-secret owner key, operation, timestamps and receipt identities. Never put credentials, bearer tokens, session data or a serialized context in the batch or owner key. Protect the database, backup copies and the key separately.
+- The owner key is the opaque lookup descriptor. Load live authority from it for **each** operation, including reclaimed ones. The runtime checks that the key still matches. Both transaction grants and the individual operation run again with current policies. Keep write ownership checks in native controllers. On polling, record IDs and protected versions still require current list visibility and field access.
+- An execution scope binds the namespace, key, printed schema, explicit revision and original schema variant revision. The base schema is separate. Start a worker for each variant that accepts distributed work. Give variants with different policies distinct, stable manifest revisions even when their printed schemas match. Incompatible workers skip these rows and incompatible readers return null. A different submission fingerprint with the same key conflicts. Change the revision whenever behavior outside the schema changes, including controller, enum, scalar, policy or storage semantics. Stop serving stale authority and drain old workers before an incompatible rollout. Finish outstanding batches and retain compatible readers through the recovery window before rotating the key or retiring the revision. A lost key makes pending inputs unreadable.
+
+**Competition, progress and failure**
+
+- Start at most one worker per schema on a server. Each worker takes one eligible row at a time, then looks for another. Empty polls and storage failures wait `pollMs` (minimum 10 ms). Eligible rows sort by creation time and then internal ID. Execution order has no relationship to the input index. There is no weighted scheduling or fairness guarantee.
+- The database clock determines lease expiry. Another server can take an expired row with a new token. The previous token then cannot confirm either success or failure. Each successful business write and its indexed receipt commit together in the same transaction. A stale writer rolls back. A transaction left open by a killed client can block reclamation until the database releases its locks. MongoDB can also block claims for other rows behind a locked receipt. PostgreSQL skips locked rows. An application failure is recorded only after rollback and only by the current claimant.
+- If a native transaction rolls back with `TRANSACTION_RETRY_EXCEEDED` after the adapter exhausts its own retries, the worker defers the row. A temporary failure loading `context(ownerKey)` before execution also defers that row. The worker can immediately claim another eligible row, including one from a different owner. No business write runs without fresh authorization. Return null or throw an explicit authorization error such as `ForbiddenError` for a definitive denial. An owner mismatch, a denial, a version conflict or an application validation error settles the row immediately.
+- Each row can be deferred up to ten times across workers and restarts. The delay starts at 250 ms, doubles and caps at 30 seconds. The current claim token guards the reschedule. The job stays `RUNNING` and the row contributes nothing to `processed` or `committed` while waiting. Each new attempt rebuilds authority. A persistent failure after this budget settles as a sanitized error. A lost worker can still leave an unfinished claim for lease recovery.
+- Choose a positive `leaseMs` longer than the worst expected authority lookup, hooks, retries, database waits and commit combined. The worker does not renew a lease. Very slow operations may run more than once and repeatedly lose their reservation. Application code may execute during an abandoned attempt. Use transactional changes for invariants and idempotent external effects. A crash can lose an after-commit effect. There is no exactly-once guarantee for external services.
+- `PENDING` indicates that no row has been claimed. `RUNNING` includes incomplete work waiting for another attempt or reclamation. It makes no assertion that a worker is alive. `processed` counts confirmed outcomes and `committed` counts successful writes. The returned results are sorted by `operationIndex` and **can have gaps**. For example, index 2 may be the only settled result. Never use the result array position to infer a row. The terminal statuses follow the same success, mixed and failure rules as sequential execution. Counts and status are derived from the individual durable receipts on every read. There is no extra finalization step.
+- A polling or storage failure reports `MUTATION_RECEIPT_UNAVAILABLE` through the sanitized persistence callback. Before identifying a row, the callback uses an empty job ID and operation `claim`. A corrupted envelope will not execute. Investigate persistent alerts. The same submission key recovers the existing handle. Only unfinished work is eligible for reclamation. Settled refusals are final. No cancellation or failed-only retry API is provided. Reconcile current data before submitting a new action.
+
+**Operations and retention**
+
+`maxActive` limits local work, including a slot reserved while a claim is in flight. Empty polls do not trigger activity callbacks. It does not cap the number of pending rows in storage. Rate-limit admission as needed. Stop accepting requests, await the worker's stop function to drain any pending claim and active operation, and drain local jobs before closing connections. Stopping one server leaves the other nodes free to continue.
+
+Use a replica set with majority writes on MongoDB. Distributed result reads use the primary with majority read concern. Use a writable PostgreSQL primary with durable commits. An optional index can reduce idle polling costs on a large receipt store. Provision it through the application's database migration process, adapting the schema name.
+
+```js
+// mongosh
+db.getCollection('__simfinity_mutation_jobs').createIndex(
+  { workScope: 1, createdAt: 1, _id: 1 },
+  { partialFilterExpression: { workScope: { $exists: true } }, collation: { locale: 'simple' } },
+);
+```
+
+```sql
+CREATE INDEX simfinity_due_jobs ON my_schema.__simfinity_mutation_jobs
+  (((job->>'workScope') COLLATE "C"), ((job->>'createdAt') COLLATE "C"), id)
+  WHERE job ? 'workScope';
+```
+
+Keep batches small. Each entry requires a full request read for authorization. A poll reads the child receipts by indexed ID and selected record metadata uses scoped queries. Keep parent and children together through the retry window. The stored parent is immutable, so use all child outcomes to establish completion. Remove a completed group together by its unique run identity, including the encrypted payload. Never expire unfinished rows. Deletion also ends idempotency protection.
+
 ### Read the outcome
+
+The table below describes the default atomic mode. See [independent operations](#commit-independent-operations) for partial results.
 
 | Status | What the caller knows |
 | --- | --- |
@@ -91,11 +221,11 @@ An ID in storage grants no read access. Selecting `results.id` can add one point
 
 A failure reports a [safe error code](../reference/errors) and, when known, the failing transaction index. Use a static uppercase domain code such as `INVALID_VAT` with a 4xx status on an application Error's `extensions`. GraphQL errors use Simfinity's normal classification. Codes begin with a letter and contain at most 64 uppercase letters, digits and underscores. Never encode user data in a code. Native duplicate-key failures report `DUPLICATE_KEY`. Other private errors become `MUTATION_FAILED`. The optional `onError` receives only the job ID, source operation, phase, error code and optional index. Phases cover execution, persistence, disposal and activity reporting. Without a reporter, or if it fails, the same safe summary goes to the error console.
 
-The `execute` phase is reported only after the server confirms a `FAILED` receipt for that execution. A lost commit reply cannot turn a committed success into an execution alert. If the server cannot confirm the insert or record the failure, it reports `persistence` with `MUTATION_RECEIPT_UNAVAILABLE`. Check the receipt and reconcile against current data before taking further action. A persistence alert alone cannot tell you whether the business change committed.
+The `execute` phase is reported only after confirming an atomic failure or persisting an independent operation failure with its original index. A lost commit reply cannot turn a committed success into an execution alert. If the server cannot confirm the insert or record the failure, it reports `persistence` with `MUTATION_RECEIPT_UNAVAILABLE`. Check the receipt and reconcile against current data before taking further action. A persistence alert alone cannot tell you whether the business change committed.
 
 ### Operate the server
 
-Only the submitting process has the input. Restarting never resumes or replays it. Another server with the same schema and receipt store can recover the handle and poll. Neither a stale timestamp nor local absence proves a terminal failure. There is no distributed executor or exactly-once delivery guarantee.
+For local jobs only the submitting process has the input. Restarting never resumes or replays those jobs. Another server with the same schema and receipt store can recover the handle and poll. Neither a stale timestamp nor local absence proves a terminal failure. Only explicitly configured [distributed batches](#run-independent-operations-across-servers) can be reclaimed after restart.
 
 Use the optional positive integer `maxActive` to bound outstanding submissions per schema through context disposal. By default there is no limit. At capacity a new submission returns `MUTATION_CAPACITY_EXCEEDED`. Back off and use the same key. The optional `onActiveChange` receives the current count. For graceful shutdown, stop accepting requests, let in-flight requests finish, then wait for the count to reach zero before closing the database. The optional `dispose` releases each rebuilt context.
 

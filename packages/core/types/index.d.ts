@@ -510,6 +510,11 @@ export interface MutationLimitsOptions {
 }
 
 export interface AsyncMutationOptions {
+  /** Expose bestEffort on the generated asynchronous transaction. Each independent operation owns its commit. */
+  bestEffort?: boolean;
+  /** Persist independent requests for competing database workers. Requires bestEffort.
+   * Change revision for incompatible handler changes. Supply a dedicated random 32-byte secret. */
+  distributed?: { revision: string; key: Uint8Array };
   namespace: string;
   /** Stable, unique within the namespace and stored verbatim. Derive from trusted context, never credentials. */
   ownerKey(context: any): string | Promise<string>;
@@ -541,9 +546,29 @@ export interface MutationJob extends MutationJobKey {
   createdAt: string;
   finishedAt?: string;
   requestHash?: string;
-  results?: Array<{ operationIndex: number; operation: string; typeName: string; id: string | null }>;
+  bestEffort?: true;
+  /** Distributed parent. The authenticated ciphertext is never exposed by GraphQL. */
+  batchScope?: string;
+  children?: string[];
+  payload?: string;
+  /** Distributed child. A terminal replacement drops workScope and readyAt. */
+  parentId?: string;
+  workScope?: string;
+  readyAt?: number;
+  /** Number of durable deferrals after an unavailable context or a rolled-back conflict. */
+  deferrals?: number;
+  results?: Array<{
+    operationIndex: number;
+    operation: string;
+    typeName: string;
+    id: string | null;
+    version?: number | null;
+    committed?: boolean;
+    errorCode?: string;
+  }>;
   operation: string;
-  status: 'PENDING' | 'RUNNING' | 'SUCCEEDED' | 'FAILED';
+  /** Compare the entire token on replace. Only the internal store sees the intermediate position. */
+  status: 'PENDING' | 'RUNNING' | `RUNNING:${string}` | 'SUCCEEDED' | 'PARTIAL' | 'FAILED';
   total: number;
   committed: number;
   errorCode?: string;
@@ -653,6 +678,8 @@ export interface Runtime<Model = any, Session = any> {
   configureAfterCommit(options?: AfterCommitOptions): void;
   /** Configure best-effort publication and subscription access for this runtime. */
   configureEntityChanges(options: EntityChangeOptions): void;
+  /** Start one database poller after initialization and authorization. Await the returned function to stop and drain. */
+  startMutationWorker(schema: GraphQLSchema, options?: { pollMs?: number; leaseMs?: number }): () => Promise<void>;
   /** The same process-wide setting as the root `configureQueryLimits`. */
   configureQueryLimits(options?: QueryLimitsOptions): void;
   /**
@@ -882,7 +909,11 @@ export interface DatabaseAdapter<Model = any, Session = any> {
   /** The success CAS must commit in the supplied business session. */
   mutationJobs?(models: Model[]): {
     /** Atomically insert. Return false only if this job ID already exists. */
-    create(job: MutationJob): Promise<boolean>;
+    create(job: MutationJob, session?: Session): Promise<boolean>;
+    /** For distributed batches, on the primary, within one owner and namespace. */
+    getMany?(keys: MutationJobKey[]): Promise<MutationJob[]>;
+    /** Atomically reserve one due operation with a database-clock lease and exact status token. */
+    claim?(scope: string, leaseMs: number, status: string): Promise<MutationJob | null>;
     isDuplicateKey?(error: unknown): boolean;
     get(key: MutationJobKey): Promise<MutationJob | null>;
     replace(job: MutationJob, expectedStatus: MutationJob['status'], session?: Session): Promise<boolean>;

@@ -2886,7 +2886,7 @@ simfinity.addNoEndpointType(AddressType);
 
 ### Asynchronous mutations
 
-Since 3.25.0, `createSchema(null, null, null, { asyncMutations: { namespace, ownerKey, context } })` adds typed siblings to generated mutations. The host derives a stable, opaque `ownerKey(context)` from authenticated server state. Simfinity stores the key verbatim and checks it on every poll. Never use credentials or client input as the key. At execution, `context(ownerKey)` loads fresh authority for that same owner. Install the native auth plugin. Execution stays in the accepting server. Transactions remain atomic.
+Since 3.25.0, `createSchema(null, null, null, { asyncMutations: { namespace, ownerKey, context } })` adds typed siblings to generated mutations. The host derives a stable, opaque `ownerKey(context)` from authenticated server state. Simfinity stores the key verbatim and checks it on every poll. Never use credentials or client input as the key. At execution, `context(ownerKey)` loads fresh authority for that same owner. Install the native auth plugin. By default, execution stays in the accepting server. Transactions are atomic by default.
 
 ```graphql
 mutation Start($key: ID!) {
@@ -2899,7 +2899,22 @@ query Progress($id: ID!) {
 }
 ```
 
-Generate a fresh UUIDv4 per action. Retrying the same submission with this optional key recovers the handle while the receipt exists. Selecting a result ID checks current list visibility. A missing delete counts as zero. A stopped process leaves no replayable input. Reconcile pending or unknown work before starting another action. See [setup, grants, outcomes and retention](docs/guide/server-side-operations.md#asynchronous-native-mutations).
+Generate a fresh UUIDv4 per action. Retrying the same submission with this optional key recovers the handle while the receipt exists. Selecting a result ID checks current list visibility. A missing delete counts as zero. A stopped process leaves no replayable input for a local job. Reconcile pending or unknown work before starting another action. See [setup, grants, outcomes and retention](docs/guide/server-side-operations.md#asynchronous-native-mutations).
+
+**In source after 3.25.1.** For independent rows, enable `asyncMutations.bestEffort: true` alongside `transaction`, then request the mode on the asynchronous transaction.
+
+```graphql
+mutation Import($key: ID!) {
+  transactionAsync(bestEffort: true, idempotencyKey: $key, operations: [
+    { addserie: { name: "First" } }
+    { addserie: { name: "Second" } }
+  ]) { jobId }
+}
+```
+
+Each row and its nested changes commit or roll back together. Poll `processed`, `committed` and `results { operationIndex committed errorCode id }`. Protected schemas also expose the committed `version`. Mixed results produce `PARTIAL`. Omitting the argument preserves atomicity. See [authorization and recovery](docs/guide/server-side-operations.md#commit-independent-operations).
+
+For independent rows that can run concurrently, configure `asyncMutations.distributed: { revision, key }` as well. Each participating server calls `const stop = api.startMutationWorker(schema)` after initialization and authorization for each supported schema variant. The worker can defer a row after a rolled-back write conflict or an unavailable context lookup. It checks live authority on every attempt. The database stores the encrypted request and arbitrates each operation. Progress can contain gaps. Use the original operation index and await `stop()` at shutdown. See [distributed execution, key management and lease sizing](docs/guide/server-side-operations.md#run-independent-operations-across-servers).
 
 ### Scoped set updates
 
