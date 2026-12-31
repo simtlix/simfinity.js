@@ -5,7 +5,7 @@ description: MongoDB and PostgreSQL editions of Simfinity, shared GraphQL APIs, 
 
 # Choose a database
 
-Simfinity 3.15.0 supports **MongoDB and PostgreSQL** through separate packages. Choose one when creating your application. The database adapter stays fixed for that deployment; this is not a runtime database switch or a MongoDB-to-PostgreSQL data migration tool.
+Simfinity {{ $starters.version }} supports **MongoDB and PostgreSQL** through separate packages. Choose one when creating your application. The database adapter stays fixed for that deployment; this is not a runtime database switch or a MongoDB-to-PostgreSQL data migration tool.
 
 Both adapters generate the same GraphQL operation names and input shapes from the same type registrations and relationship metadata. Validation, authorization, query scopes, controllers, state machines, and optional MCP use the shared API. Native database access and physical storage have the differences below.
 

@@ -11,11 +11,11 @@ import library from '../../package.json';
 
 This documentation covers Simfinity.js **{{ library.version }}**, for **MongoDB and PostgreSQL**. All seven packages, including the JavaScript client, are versioned together (see the [client guide](../guide/client)).
 
-## Unreleased independent batches
+## Upgrade to 3.26.0
 
-In source after 3.25.1, [independent operations](../guide/server-side-operations#commit-independent-operations) add an optional mode to the asynchronous transaction. Existing atomic submissions retain their behavior and key fingerprints. Enable `asyncMutations.bestEffort` only for schemas with a generated transaction. Update receipt readers and host permissions first. Handle the new `PARTIAL` status, progress, per-row errors and nullable IDs and revisions. Use a separate namespace during mixed deployments. The bundled job stores need no DDL change.
+The asynchronous transaction now supports [independent operations](../guide/server-side-operations#commit-independent-operations) ([#261](https://github.com/simtlix/simfinity.js/issues/261)). Existing atomic submissions retain their behavior and key fingerprints. Enable `asyncMutations.bestEffort` only for schemas with a generated transaction. Update receipt readers and host permissions first. Handle the new `PARTIAL` status, progress, per-row errors and nullable IDs and revisions. Use a separate namespace during mixed deployments. The bundled job stores need no DDL change.
 
-[Distributed batches](../guide/server-side-operations#run-independent-operations-across-servers) additionally require a shared key, execution revision and explicit worker startup. They allow concurrent execution and out-of-order settlement with durable progress on MongoDB and PostgreSQL. Deploy compatible workers and readers together. Keep sequential execution for calls relying on order. Custom stores require transactional admission, atomic claims and scoped multi-read support before enabling this option.
+[Distributed batches](../guide/server-side-operations#run-independent-operations-across-servers) ([#262](https://github.com/simtlix/simfinity.js/issues/262)) additionally require a shared key, execution revision and explicit worker startup. They allow concurrent execution and out-of-order settlement with durable progress on MongoDB and PostgreSQL. Deploy compatible workers and readers together. Start a worker for each participating schema variant and give different authorization policies distinct manifest revisions. Match results by `operationIndex` because progress can have gaps. Set the lease longer than the complete operation, including authorization, retries and commit. External effects can repeat or be lost. Keep sequential execution for calls relying on order. Custom stores require transactional admission, atomic claims and scoped multi-read support before enabling this option.
 
 ## Upgrade to 3.25.1
 

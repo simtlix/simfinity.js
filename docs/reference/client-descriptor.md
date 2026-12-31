@@ -97,7 +97,7 @@ Setting `extensions.updateMany: false` on a field excludes it from that patch wh
 its ordinary update input and `rootInputUsage`. The format version and `asyncMutations` option
 are unchanged.
 
-In source after 3.25.1, an [enabled asynchronous transaction](../guide/server-side-operations#commit-independent-operations) includes the `bestEffort` argument in its descriptor. Its type is `Boolean!` with a default of `false`. The source remains the ordinary transaction, including a custom transaction name.
+Since 3.26.0, an [enabled asynchronous transaction](../guide/server-side-operations#commit-independent-operations) includes the `bestEffort` argument in its descriptor. Its type is `Boolean!` with a default of `false`. The source remains the ordinary transaction, including a custom transaction name.
 
 These fields do not replace the ordinary CRUD endpoints or add duplicate state actions.
 The descriptor records their GraphQL arguments and results. It contains no job data or permission decisions.
