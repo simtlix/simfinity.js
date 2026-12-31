@@ -351,6 +351,7 @@ export function configureAfterCommit(options?: AfterCommitOptions): void;
 
 /** Configure best-effort publication and subscription access for the default runtime. */
 export function configureEntityChanges(options: EntityChangeOptions): void;
+export const startMutationWorker: import('@simtlix/simfinity-core').Runtime['startMutationWorker'];
 
 /**
  * Process-wide mutation limits. `maxNestedOperations` caps the nested added/updated/deleted entries

@@ -235,6 +235,7 @@ const coreSource = `import assert from 'node:assert/strict';
   });
   const runtime = createRuntime(adapter);
   assert.equal(typeof runtime.configureEntityChanges, 'function');
+  assert.equal(typeof runtime.startMutationWorker, 'function');
   runtime.connect(null, type, 'coreBook', 'coreBooks');
   assert.equal(runtime.registerQuery, undefined);
   runtime.registerCustomQuery('coreRead', '', null, GraphQLString, (...args) => {
@@ -504,6 +505,7 @@ const sqlSource = `import assert from 'node:assert/strict';
   };
   const api = createSQL({ plugin });
   assert.equal(typeof api.configureEntityChanges, 'function');
+  assert.equal(typeof api.startMutationWorker, 'function');
   api.connect(null, book, 'sqlBook', 'sqlBooks');
   assert.equal(api.registerQuery, undefined);
   api.registerCustomQuery('sqlRead', '', undefined, GraphQLString, (...args) => {
@@ -665,6 +667,7 @@ const postgresSource = `import assert from 'node:assert/strict';
   assert.notEqual(api.configureAfterCommit, configureAfterCommit);
   assert.equal(typeof configureEntityChanges, 'function');
   assert.equal(typeof api.configureEntityChanges, 'function');
+  assert.equal(typeof api.startMutationWorker, 'function');
   assert.notEqual(api.configureEntityChanges, configureEntityChanges);
   assert.throws(() => configureAfterCommit({ onError: 42 }), (error) => error.getCode() === 'INVALID_AFTER_COMMIT_OPTIONS');
   api.connect(null, bookType, 'postgresBook', 'postgresBooks');
@@ -825,6 +828,7 @@ const mongoSource = `import assert from 'node:assert/strict';
   assert.equal(typeof simfinity.configureAfterCommit, 'function');
   assert.equal(legacyEntry.configureAfterCommit, simfinity.configureAfterCommit);
   assert.equal(typeof simfinity.configureEntityChanges, 'function');
+  assert.equal(typeof simfinity.startMutationWorker, 'function');
   assert.equal(legacyEntry.configureEntityChanges, simfinity.configureEntityChanges);
   assert.throws(() => simfinity.configureAfterCommit({ onError: 42 }), (error) => error.getCode() === 'INVALID_AFTER_COMMIT_OPTIONS');
   assert.equal(simfinity.registerQuery, undefined);
@@ -2470,6 +2474,11 @@ api.createSchema(null, null, null, {
   asyncMutations: { namespace: 'catalog', bestEffort: true, ownerKey: () => 'single', context: () => ({}) },
 });
 const batchOption: Equals<AsyncMutationOptions['bestEffort'], boolean | undefined> = true;
+const durable: AsyncMutationOptions['distributed'] = { revision: 'v1', key: new Uint8Array(32) };
+const stopWorker: () => Promise<void> = api.startMutationWorker(schema, { pollMs: 500, leaseMs: 60000 });
+void [durable, stopWorker];
+// @ts-expect-error A string is not a binary encryption key.
+const invalidWorker: AsyncMutationOptions['distributed'] = { revision: 'v1', key: 'secret' };
 const stepStatus: import('@simtlix/simfinity-core').MutationJob['status'] = 'RUNNING:2';
 void [batchOption, stepStatus];
 api.createSchema(null, null, null, { includedCustomQueries: [], transaction: { name: 'batch', types: [transactionType] } });

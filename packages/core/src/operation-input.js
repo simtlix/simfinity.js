@@ -253,7 +253,7 @@ const walkValue = (value, type, path, state, position) => {
   if (value === null || value === undefined) return null;
   if (isListType(type)) return walkList(value, type, path, state, position);
   if (isInputObjectType(type)) return walkObject(value, type, path, state, position);
-  if (isEnumType(type)) return walkEnum(value, type, path, state);
+  if (isEnumType(type)) return state.mapEnum ? state.mapEnum(type, value) : walkEnum(value, type, path, state);
   return walkScalar(value, path, state, position);
 };
 
@@ -345,8 +345,8 @@ export const readDeleteTarget = (value, { protectedType, path = 'input' } = {}) 
 };
 
 // Copy only the generated field's coerced arguments, preserving enum identity.
-export const snapshotArguments = (args, fields) => Object.fromEntries(
+export const snapshotArguments = (args, fields, mapEnum) => Object.fromEntries(
   fields.filter(field => Object.hasOwn(args, field.name)).map(({ name, type }) => [
-    name, walkValue(args[name], type, name, createWalkState({ mode: 'coerced' }), {}),
+    name, walkValue(args[name], type, name, { ...createWalkState({ mode: 'coerced' }), mapEnum }, {}),
   ]),
 );

@@ -6,6 +6,7 @@ import {
 import { ForbiddenError } from './auth/errors.js';
 import { requireNativeAuth } from './auth/native.js';
 import { authorizeOperation, isGeneratedMutationRoot } from './auth/operation-entries.js';
+import { distributedMutations, readDistributedOptions } from './distributed-mutations.js';
 import { createJobResults } from './mutation-results.js';
 import { submission } from './mutation-submission.js';
 import { snapshotArguments } from './operation-input.js';
@@ -18,7 +19,7 @@ const validId = id => typeof id === 'string' && id.length <= 128 && id.trim() !=
 const resource = new AsyncResource('SimfinityMutation');
 const statuses = ['PENDING', 'RUNNING', 'SUCCEEDED', 'FAILED', 'UNKNOWN'];
 const optionalCallbacks = ['dispose', 'onActiveChange', 'onError'];
-const keys = ['namespace', 'ownerKey', 'context', 'maxActive', 'bestEffort', ...optionalCallbacks];
+const keys = ['namespace', 'ownerKey', 'context', 'maxActive', 'bestEffort', 'distributed', ...optionalCallbacks];
 
 export const readAsyncOptions = option => {
   if (option === undefined) return null;
@@ -30,7 +31,9 @@ export const readAsyncOptions = option => {
     || !validId(option.namespace) || typeof option.ownerKey !== 'function' || typeof option.context !== 'function') {
     throw invalid('expected namespace, ownerKey, context, optional callbacks, boolean bestEffort and a positive maxActive');
   }
-  return Object.fromEntries(keys.map(key => [key, option[key]]));
+  const result = Object.fromEntries(keys.map(key => [key, option[key]]));
+  result.distributed = readDistributedOptions(result.distributed, result.bestEffort, validId);
+  return result;
 };
 
 const identify = async (ownerKey, context) => {
@@ -110,7 +113,7 @@ const publicCode = (error, store, classifyThrown) => {
 };
 
 const report = (options, job, phase, errorCode = 'MUTATION_FAILED', operationIndex) => {
-  const summary = Object.freeze({ jobId: job.jobId, operation: job.operation, phase, errorCode,
+  const summary = Object.freeze({ jobId: job.parentId ?? job.jobId, operation: job.operation, phase, errorCode,
     ...(operationIndex !== undefined && { operationIndex }) });
   const fallback = () => {
     try { console.error('Asynchronous mutation error', summary); } catch { /* Best effort. */ }
@@ -168,8 +171,10 @@ const advance = (job, outcome) => {
 };
 
 const run = async (store, options, pending, execute, classifyThrown, operations) => {
-  let job = { ...pending, status: 'RUNNING' };
-  let claimed = false;
+  // A distributed child arrives already claimed. Its exact lease token
+  // must survive until the conditional success or failure replacement.
+  let claimed = !!pending.parentId;
+  let job = claimed ? pending : { ...pending, status: 'RUNNING' };
   // Atomic submissions (including transactions) own one execution. Only an
   // independent batch rebuilds authority and settles once per top-level item.
   for (let index = 0; index < (operations?.length ?? 1); index++) {
@@ -204,10 +209,10 @@ const run = async (store, options, pending, execute, classifyThrown, operations)
       // loses that race or has already moved this run to RUNNING.
       const recorded = (!claimed && await store.replace(failure, 'PENDING')) || await store.replace(failure, job.status);
       if (recorded) {
-        report(options, pending, 'execute', errorCode, step && claimed ? index : failure.operationIndex);
+        report(options, pending, 'execute', errorCode, step && claimed ? step.operationIndex : failure.operationIndex);
         if (!claimed) return;
         job = failure;
-      } else if (step) {
+      } else if (step && !pending.parentId) {
         // Never infer a commit from a callback or a failed CAS. Resume only
         // from this run's durable next position, never by replaying the step.
         const found = await store.get({ jobId: job.jobId, ownerKey: job.ownerKey, namespace: job.namespace });
@@ -251,6 +256,12 @@ export const addAsyncMutations = ({
     const failed = () => report(options, job, 'activity');
     try { Promise.resolve(options.onActiveChange?.(outstanding)).catch(failed); } catch { failed(); }
   };
+  const available = () => options.maxActive === undefined || outstanding + (distributed?.reserving ? 1 : 0) < options.maxActive;
+  const distributed = options.distributed && distributedMutations({
+    store, options, adapter, model: models[0], capacity: available,
+    alert: (row = { jobId: '', operation: 'claim' }) => report(options, row, 'persistence', receiptUnavailable),
+  });
+  let startWorker;
   const sets = Object.values(mutation.getFields()).some(field => field.extensions.simfinityMutation?.operation === 'update_many');
   const { handle, job } = jobTypes(sets, query, hasApplicationResolver, options.bestEffort, versioned);
   const reads = query.toConfig();
@@ -271,6 +282,11 @@ export const addAsyncMutations = ({
       const found = await lookup(store, key, options);
       // Another executor may be about to claim PENDING. A read cannot
       // cancel that work or declare interruption from local absence.
+      if (found?.parentId) return null;
+      if (found?.batchScope) {
+        if (!distributed) return null;
+        return persist(options, found, () => distributed.read(found));
+      }
       if (found?.bestEffort) {
         if (!options.bestEffort) return null;
         if (found.status === 'RUNNING' || found.status.startsWith('RUNNING:')) {
@@ -309,6 +325,23 @@ export const addAsyncMutations = ({
         committed: item.record != null, ...await batchIdentity(step.typeName, id, session),
       }), capture);
     };
+    if (transaction && distributed) {
+      startWorker = schema => {
+        const start = distributed.bind(schema, async (row, { input, steps, idempotencyKey }) => {
+          const step = steps[row.operationIndex];
+          const perform = (context, finish) => {
+            requireNativeAuth(schema);
+            const restored = snapshotArguments(input, field.args, (type, value) => type.parseValue(value));
+            validateBatch(restored.operations);
+            return execute(schema, restored, idempotencyKey, context, finish, step);
+          };
+          activity(1, row);
+          try { await run(store, options, row, perform, classifyThrown, [step]); }
+          finally { activity(-1, row); }
+        });
+        return (...args) => resource.runInAsyncScope(start, undefined, ...args);
+      };
+    }
     writes.fields[name] = {
       description: `Submit ${field.name} for asynchronous execution and return a job handle.`,
       type: handle,
@@ -325,8 +358,12 @@ export const addAsyncMutations = ({
         const input = snapshotArguments(args, field.args);
         const batch = independent && args.bestEffort === true;
         const owner = { namespace: options.namespace, ownerKey };
+        const durable = batch && distributed;
+        // Object-valued enum tokens are local to a schema. Persist their public
+        // names and restore the worker's own tokens before authorization.
+        const request = durable ? snapshotArguments(input, field.args, (type, value) => type.serialize(value)) : input;
         const { jobId, requestHash } = submission(args.idempotencyKey, owner, field.name,
-          batch ? { ...input, bestEffort: true } : input);
+          batch ? { ...request, bestEffort: true, ...(durable && { scope: distributed.scope }) } : input);
         const key = { jobId, ...owner };
         const pending = {
           ...key, runId: randomUUID(), createdAt: new Date().toISOString(),
@@ -351,7 +388,7 @@ export const addAsyncMutations = ({
             throw error;
           }
         }
-        if (options.maxActive !== undefined && outstanding >= options.maxActive) {
+        if (!available()) {
           const prior = await recover();
           if (prior) return prior;
           throw new SimfinityError('No mutation capacity available', 'MUTATION_CAPACITY_EXCEEDED', 503);
@@ -359,11 +396,26 @@ export const addAsyncMutations = ({
         activity(1, pending);
         let scheduled = false;
         try {
-          if (await persist(options, pending, () => insert(store, pending, key)) === false) {
+          let create = () => insert(store, pending, key);
+          if (durable) {
+            const admit = distributed.prepare(pending, { input: request, steps: operations, idempotencyKey: args.idempotencyKey });
+            create = async () => {
+              try { return await admit(); }
+              catch (error) {
+                // A concurrent insert or a lost admission reply can leave a
+                // complete committed request. The submitter never schedules it.
+                const found = await store.get(key);
+                if (!matches(found, key)) throw error;
+                return found.runId === pending.runId;
+              }
+            };
+          }
+          if (await persist(options, pending, create) === false) {
             const prior = await recover();
             if (prior) return prior;
             throw new SimfinityError('Submission conflict', 'IDEMPOTENCY_CONFLICT', 409);
           }
+          if (durable) return { jobId };
           const perform = execute.bind(null, schema, input, args.idempotencyKey);
           active.set(jobId, pending.runId);
           resource.runInAsyncScope(() => setImmediate(() => {
@@ -382,5 +434,5 @@ export const addAsyncMutations = ({
       },
     };
   }
-  return { query: new GraphQLObjectType(reads), mutation: new GraphQLObjectType(writes) };
+  return { query: new GraphQLObjectType(reads), mutation: new GraphQLObjectType(writes), startWorker };
 };

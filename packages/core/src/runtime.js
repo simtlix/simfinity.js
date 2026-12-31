@@ -9,6 +9,7 @@ import {
 import { changeProbe, createEntityChanges } from './entity-changes.js';
 import { registerChangeFields } from './auth/entity-changes.js';
 import { addSetUpdates } from './update-many.js';
+import { mutationWorkers } from './distributed-mutations.js';
 import { addAsyncMutations, AsyncOperationFailure, readAsyncOptions } from './async-mutations.js';
 import { createAfterCommit } from './after-commit.js';
 import {
@@ -633,7 +634,7 @@ const runtimeState = (adapter) => {
   const afterCommit = createAfterCommit(adapter);
   return { adapter, supportedOperators, supportsReferenceEmptiness, supportsQuantifiers, supportsValuePath,
     supportsElementFrames, supportsEveryOperator, writeFeatures, stateValue, afterCommit,
-    entityChanges: createEntityChanges(afterCommit),
+    entityChanges: createEntityChanges(afterCommit), workers: mutationWorkers(),
     runtimeIdentity: {}, runtimeToken: {} };
 };
 
@@ -4766,9 +4767,10 @@ const createSchema = (includedQueryTypes, includedMutationTypes, includedCustomM
     materializeModel, assertQueryConditions, afterCommit,
   });
   if (sets) mutation = sets;
+  let startWorker;
   if (asyncMutations) {
     const models = Object.values(typesDict.types).map(type => type.model).filter(Boolean);
-    ({ query, mutation } = addAsyncMutations({
+    ({ query, mutation, startWorker } = addAsyncMutations({
       query, mutation, adapter, models, options: asyncMutations, hasApplicationResolver, classifyThrown, versioned: reserveVersionNames,
       // A post-write hook can write the same row again in this session.
       // Read the final revision here, never from a mutable hook result or a later poll.
@@ -4792,6 +4794,7 @@ const createSchema = (includedQueryTypes, includedMutationTypes, includedCustomM
   const subscription = entityChanges && buildSubscription(query, mutation, changeFields);
   const schema = constructSchema(query, mutation, reserveVersionNames, subscription);
   if (asyncMutations || sets) registerNativeSchema(schema);
+  if (startWorker) shared.workers.register(schema, startWorker(schema));
   if (subscription) registerChangeFields(schema);
   if (built) recordTransactionState(built.field, built.state);
   captureSchemaRegistrations(schema, Object.values(typesDict.types).map((entry) => ({
@@ -5147,6 +5150,7 @@ function formatArgs(argsArray) {
     configureMutationLimits,
     configureAfterCommit: afterCommit.configure,
     configureEntityChanges: shared.entityChanges.configure,
+    startMutationWorker: shared.workers.start,
     connect,
     addNoEndpointType,
     createSchema,
