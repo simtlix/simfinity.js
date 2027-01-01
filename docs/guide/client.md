@@ -147,7 +147,7 @@ A handle confirms admission. Save the UUIDv4 before submitting and keep the same
 | `transactionAsync(operations, options?)` | Uses the generated transaction. Optional `name` is the synchronous root. All submission options accept `idempotencyKey`. |
 | `updateMany(type, where, patch)`, `updateManyAsync(type, where, patch, options?)` | Use the [scoped set](./server-side-operations#update-a-matching-set) filter and patch input. The synchronous result has `matchedCount` and `modifiedCount`. The async version returns a handle. |
 | `mutationJob(jobId, fields?)` | Read once. A missing or inaccessible receipt may be null. Omit `fields` for the available scalar and row fields or narrow the selection to permitted fields. |
-| `mutationJobByKey(idempotencyKey, fields?)` | In source after 3.27.0. Recover a renewable independent receipt once by its original UUIDv4, even after an input disappears. Requires the key selector on the current schema. |
+| `mutationJobByKey(idempotencyKey, fields?)` | Since 3.28.0. Recover a renewable independent receipt once by its original UUIDv4, even after an input disappears. Requires the key selector on the current schema. |
 
 Inspect `status`, `errorCode` and `results` even after a successful HTTP response. For `PARTIAL`, match rows by `operationIndex`. Distributed workers can finish out of order. IDs and committed revisions can become hidden as permissions or visibility change. Reconcile uncertain outcomes before submitting more writes. Refresh the scoped list after a successful set update.
 

@@ -90,7 +90,7 @@ Include them in any exhaustive list of kinds.
 | `asyncMutation` | `updateManybookAsync` | `source` names the original mutation, here `updateManybook`. The entity matches that root, or is `null` for a transaction. |
 | `mutationJob` | `mutationJob` | `null`. The query reads a receipt for the current owner. |
 
-**In source after 3.27.0.** [Renewal](../guide/server-side-operations#renew-an-independent-batch-schema) describes both optional arguments on `mutationJob`. Send exactly one of `jobId` and `idempotencyKey`. Format 1 and the operation category stay unchanged. The descriptor exposes no renewal configuration.
+**Since 3.28.0.** [Renewal](../guide/server-side-operations#renew-an-independent-batch-schema) describes both optional arguments on `mutationJob`. Send exactly one of `jobId` and `idempotencyKey`. Format 1 and the operation category stay unchanged. The descriptor exposes no renewal configuration.
 
 **Breaking change in 3.25.1.** Simfinity removes the `updateMany` schema option
 and generates set mutations for eligible entities. Discover them in `operations.mutation` and
