@@ -63,7 +63,7 @@ const insert = async (store, pending, key) => {
   }
 };
 
-const jobTypes = (sets, query, hasApplicationResolver, bestEffort, versioned) => {
+const jobTypes = (sets, query, hasApplicationResolver, bestEffort, versioned, current) => {
   const id = { type: new GraphQLNonNull(GraphQLID) };
   const handle = new GraphQLObjectType({ name: 'MutationJobHandle', fields: { jobId: id } });
   const status = new GraphQLEnumType({
@@ -74,7 +74,7 @@ const jobTypes = (sets, query, hasApplicationResolver, bestEffort, versioned) =>
     name: 'MutationJob',
     fields: {
       createdAt: { type: new GraphQLNonNull(GraphQLString) }, finishedAt: { type: GraphQLString },
-      results: createJobResults(query, hasApplicationResolver, bestEffort, versioned),
+      results: createJobResults(query, hasApplicationResolver, bestEffort, versioned, current),
       ...(bestEffort && { processed: {
         type: GraphQLInt, description: 'Confirmed independent outcomes, including failures. Null for atomic jobs.',
         resolve: receipt => receipt.bestEffort ? receipt.results?.length ?? 0 : null,
@@ -288,7 +288,7 @@ export const addAsyncMutations = ({
   const renewal = options.distributed?.renewal;
   let startWorker;
   const sets = Object.values(mutation.getFields()).some(field => field.extensions.simfinityMutation?.operation === 'update_many');
-  const { handle, job } = jobTypes(sets, query, hasApplicationResolver, options.bestEffort, versioned);
+  const { handle, job } = jobTypes(sets, query, hasApplicationResolver, options.bestEffort, versioned, distributed?.generation?.current);
   const reads = query.toConfig();
   const writes = mutation.toConfig();
   if (Object.hasOwn(reads.fields, 'mutationJob')) throw invalid('mutationJob is reserved');
@@ -320,6 +320,7 @@ export const addAsyncMutations = ({
         if (!distributed) return null;
         return persist(options, found, () => distributed.read(found));
       }
+      if (found && found.familyScope !== distributed?.generation?.scope) return null;
       if (found?.bestEffort) {
         if (!options.bestEffort) return null;
         if (found.status === 'RUNNING' || found.status.startsWith('RUNNING:')) {
@@ -409,11 +410,12 @@ export const addAsyncMutations = ({
           ...key, runId: randomUUID(), createdAt: new Date().toISOString(),
           operation: field.name, status: 'PENDING', total, committed: 0, ...(requestHash && { requestHash }),
           ...(batch && { bestEffort: true }),
+          ...(renewal && !durable && { familyScope: distributed.scope }),
         };
         const recover = async () => {
           const prior = requestHash && await lookup(store, key, options);
           if (!prior) return null;
-          if (prior.operation !== field.name || prior.requestHash !== requestHash) {
+          if (prior.operation !== field.name || prior.requestHash !== requestHash || prior.familyScope !== pending.familyScope) {
             throw new SimfinityError('Key already used for another submission', 'IDEMPOTENCY_CONFLICT', 409);
           }
           return { jobId };

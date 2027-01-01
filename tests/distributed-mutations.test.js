@@ -41,10 +41,11 @@ const shared = () => {
 
 const config = { pollMs: 15, leaseMs: 1000 };
 const options = { bestEffort: true, distributed };
-const node = ({ adapter }, { settings = options, field, permissions = {}, hooks, plugin = true, variant, defaultTitle } = {}) => {
+const node = ({ adapter }, { settings = options, field, permissions = {}, hooks, plugin = true, variant, defaultTitle, versioned } = {}) => {
   const api = createRuntime(adapter, variant === undefined ? {} : { schemaVariants: {} });
   const Item = new GraphQLObjectType({
-    name: 'Item', fields: { id: { type: GraphQLID }, title: { type: GraphQLString }, ...field },
+    name: 'Item', ...(versioned && { extensions: { concurrency: { mode: 'optimistic' } } }),
+    fields: { id: { type: GraphQLID }, title: { type: GraphQLString }, ...field },
   });
   api.connect(null, Item, 'item', 'items', hooks);
   if (defaultTitle !== undefined) {
@@ -474,6 +475,50 @@ it('keeps a stable submission and hides retired readers, the generation row and 
   expect((await other.call(byKey)).data.mutationJob).toBeNull();
   expect((await other.submit(uuid)).data.transactionAsync.jobId).not.toBe(jobId);
   expect((await latest.call(byKey)).data.mutationJob.jobId).toBe(jobId);
+});
+
+it('checks the active generation after scoped record visibility resolves for each selected ID and version', async () => {
+  const db = shared();
+  const first = renewable(db, 1, { versioned: true });
+  const next = renewable(db, 2, { versioned: true, permissions: { RootQueryType: { items: () => false } } });
+  await first.activate();
+  const { jobId } = (await first.submit()).data.transactionAsync;
+  const stop = first.start();
+  try { await expect.poll(async () => (await first.read(jobId)).status).toBe('SUCCEEDED'); }
+  finally { await stop(); }
+  const results = async schema => (await graphql({
+    schema, contextValue: { owner: 'opaque' }, source: '{ mutationJob(jobId:"' + jobId + '") { results { id version } } }',
+  })).data.mutationJob.results;
+  expect(await results(first.schema)).toMatchObject(Array(2).fill({ id: expect.any(String), version: expect.anything() }));
+  const find = db.adapter.find.getMockImplementation();
+  db.adapter.find.mockImplementationOnce(async (...args) => {
+    await next.activate();
+    return find(...args);
+  });
+  const hidden = Array(2).fill({ id: null, version: null });
+  expect(await results(first.schema)).toEqual(hidden);
+  expect(await results(next.schema)).toEqual(hidden);
+});
+
+it('isolates atomic receipts by family even if the owner knows the job ID', async () => {
+  const db = shared();
+  const first = renewable(db, 1);
+  const other = renewable(db, 1, { settings: renewal(1, () => 'stable', 'another') });
+  await first.activate();
+  await other.activate();
+  const uuid = randomUUID();
+  const { jobId } = (await first.submit(uuid, false)).data.transactionAsync;
+  await expect.poll(async () => (await first.read(jobId)).status).toBe('SUCCEEDED');
+  expect(await other.read(jobId)).toBeNull();
+  expect(await node(db).read(jobId)).toBeNull();
+  const settings = renewal(2);
+  settings.distributed.key = randomBytes(32);
+  const misconfigured = renewable(db, 2, { settings });
+  expect(await misconfigured.read(jobId)).toBeNull();
+  expect((await misconfigured.submit(uuid, false)).errors?.[0].extensions.code).toBe('IDEMPOTENCY_CONFLICT');
+  const latest = renewable(db, 2);
+  await latest.activate();
+  expect((await latest.read(jobId)).status).toBe('SUCCEEDED');
 });
 
 it('compares semantics by original index and only executes a compatible operation after a missed activation', async () => {

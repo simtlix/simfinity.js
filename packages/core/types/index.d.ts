@@ -562,6 +562,8 @@ export interface MutationJob extends MutationJobKey {
   /** Internal generation record, never a public job. */
   generation?: number;
   fence?: string;
+  /** Non-distributed submission on a schema with family isolation. */
+  familyScope?: string;
   /** Distributed parent. The authenticated ciphertext is never exposed by GraphQL. */
   batchScope?: string;
   children?: string[];
