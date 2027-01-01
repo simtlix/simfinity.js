@@ -90,6 +90,8 @@ export default class SimfinityClient {
   updateManyAsync(typeName: string, where: FilterGroup, patch: Record<string, unknown>, options?: AsyncMutationOptions): Promise<MutationJobHandle>;
   mutationJob(jobId: string): Promise<MutationJob | null>;
   mutationJob<T = Record<string, unknown>>(jobId: string, fields: string): Promise<T | null>;
+  mutationJobByKey(idempotencyKey: string): Promise<MutationJob | null>;
+  mutationJobByKey<T = Record<string, unknown>>(idempotencyKey: string, fields: string): Promise<T | null>;
   customMutation<T = unknown>(name: string, args?: Record<string, unknown>, fields?: string): Promise<T>;
   execute<T = Record<string, unknown>>(query: string, variables?: Record<string, unknown>): Promise<GraphQLResponse<T>>;
   getTypes(): Record<string, TypeInfo>; getQueries(): Record<string, OperationInfo>; getMutations(): Record<string, OperationInfo>;

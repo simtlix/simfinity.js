@@ -11,6 +11,10 @@ import library from '../../package.json';
 
 This documentation covers Simfinity.js **{{ library.version }}**, for **MongoDB and PostgreSQL**. All seven packages, including the JavaScript client, are versioned together (see the [client guide](../guide/client)).
 
+## In source after 3.27.0
+
+[Renewable independent batches](../guide/server-side-operations#renew-an-independent-batch-schema) are opt-in on MongoDB and PostgreSQL ([#270](https://github.com/simtlix/simfinity.js/issues/270)). Upgrade all readers and workers together, start a fresh namespace and preserve previous strict jobs on their original bindings through their retention windows. The existing job store holds a permanent generation record. No new table is required. Only renewable schemas expose a choice of receipt selectors. Review singleton permissions and the semantic contract before activation.
+
 ## Upgrade to 3.27.0
 
 Upgrade the [JavaScript client](../guide/client#native-jobs-and-set-updates) to submit native async writes, read job receipts and run scoped set updates ([#265](https://github.com/simtlix/simfinity.js/issues/265)). Existing calls and the default atomic mode stay unchanged. A job ID confirms admission. Use the same UUIDv4 submission key and identical arguments to recover a lost acknowledgement.

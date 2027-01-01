@@ -41,12 +41,16 @@ const shared = () => {
 
 const config = { pollMs: 15, leaseMs: 1000 };
 const options = { bestEffort: true, distributed };
-const node = ({ adapter }, { settings = options, field, permissions = {}, hooks, plugin = true, variant } = {}) => {
+const node = ({ adapter }, { settings = options, field, permissions = {}, hooks, plugin = true, variant, defaultTitle } = {}) => {
   const api = createRuntime(adapter, variant === undefined ? {} : { schemaVariants: {} });
   const Item = new GraphQLObjectType({
     name: 'Item', fields: { id: { type: GraphQLID }, title: { type: GraphQLString }, ...field },
   });
   api.connect(null, Item, 'item', 'items', hooks);
+  if (defaultTitle !== undefined) {
+    api.createSchema();
+    api.getInputType(Item).getFields().title.defaultValue = defaultTitle;
+  }
   const errors = [];
   const base = api.createSchema(null, null, null, {
     transaction: { types: [Item] },
@@ -411,4 +415,207 @@ it('keeps processing another owner while an earlier batch waits for authority', 
     await expect.poll(async () => (await worker.read(jobId)).status, { timeout: 2000 }).toBe('SUCCEEDED');
     expect(await worker.read(waiting, 'offline')).toMatchObject({ status: 'RUNNING', processed: 0, committed: 0 });
   } finally { await stop(); }
+});
+
+const renewal = (generation, contract = () => 'stable', family = 'catalog') => ({
+  ...options, distributed: { key, revision: 'implementation-' + generation, renewal: { generation, family, contract } },
+});
+const renewable = (db, generation, extra = {}) => {
+  db.store.supportsRenewal = true;
+  const service = node(db, { settings: renewal(generation), ...extra });
+  const call = (args, owner = 'opaque') => graphql({
+    schema: service.schema, contextValue: { owner }, source: '{ mutationJob(' + args + ') { jobId status } }',
+  });
+  return { ...service, call, activate: () => service.api.activateMutationSchema(service.schema) };
+};
+
+it('requires an explicit renewable adapter, family, generation, contract and original authorized schema', async () => {
+  const db = shared();
+  expect(() => node(db, { settings: renewal(1) })).toThrow(/adapter/);
+  const first = renewable(db, 1);
+  for (const change of [{ family: '' }, { generation: 0 }, { generation: 1.5 }, { contract: null }, { unknown: 1 }]) {
+    const settings = renewal(1);
+    Object.assign(settings.distributed.renewal, change);
+    expect(() => node(db, { settings })).toThrow(/distributed/i);
+  }
+  await expect(renewable(db, 1, { plugin: false }).activate()).rejects.toThrow();
+  await expect(first.api.activateMutationSchema(node(db).schema)).rejects.toThrow();
+  expect((await first.submit()).errors[0].extensions.code).toBe('SCHEMA_GENERATION_CONFLICT');
+  await first.activate();
+  await first.activate();
+  const rival = renewable(db, 1, { field: { added: { type: GraphQLString } } });
+  await expect(rival.activate()).rejects.toMatchObject({ extensions: { code: 'SCHEMA_GENERATION_CONFLICT' } });
+});
+
+it('keeps a stable submission and hides retired readers, the generation row and unrelated families', async () => {
+  const db = shared();
+  const first = renewable(db, 1);
+  const uuid = randomUUID();
+  await first.activate();
+  const { jobId } = (await first.submit(uuid)).data.transactionAsync;
+  expect((await first.submit(uuid, false)).errors?.[0].extensions.code).toBe('IDEMPOTENCY_CONFLICT');
+  const latest = renewable(db, 3, { field: { note: { type: GraphQLString } } });
+  await latest.activate();
+  await expect(first.activate()).rejects.toThrow();
+  expect(await first.read(jobId)).toBeNull();
+  expect((await latest.submit(uuid)).data.transactionAsync.jobId).toBe(jobId);
+  const byKey = 'idempotencyKey:"' + uuid.toUpperCase() + '"';
+  expect((await latest.call(byKey)).data.mutationJob.jobId).toBe(jobId);
+  expect((await latest.call(byKey, 'other')).data.mutationJob).toBeNull();
+  for (const args of [byKey + ',jobId:"' + jobId + '"', 'idempotencyKey:null', 'idempotencyKey:"bad"']) {
+    expect((await latest.call(args)).errors[0].extensions.code).toBe('INVALID_INPUT');
+  }
+  for (const row of db.jobs.values()) {
+    if (row.jobId !== jobId) expect(await latest.read(row.jobId, row.ownerKey)).toBeNull();
+  }
+  const other = renewable(db, 1, { settings: renewal(1, () => 'stable', 'another') });
+  await other.activate();
+  expect(await other.read(jobId)).toBeNull();
+  expect((await other.call(byKey)).data.mutationJob).toBeNull();
+  expect((await other.submit(uuid)).data.transactionAsync.jobId).not.toBe(jobId);
+  expect((await latest.call(byKey)).data.mutationJob.jobId).toBe(jobId);
+});
+
+it('compares semantics by original index and only executes a compatible operation after a missed activation', async () => {
+  const db = shared();
+  const first = renewable(db, 1);
+  await first.activate();
+  const { jobId } = (await first.submit()).data.transactionAsync;
+  const saved = [];
+  const latest = renewable(db, 4, {
+    settings: renewal(4, ({ input }) => input.title === 'private A' ? 'new storage' : 'stable'),
+    hooks: { onSaved: record => saved.push(record.title) },
+  });
+  await latest.activate();
+  const stop = latest.start();
+  try {
+    await expect.poll(async () => (await latest.read(jobId)).status).toBe('PARTIAL');
+    expect((await latest.read(jobId)).results).toMatchObject([
+      { operationIndex: 0, committed: false, errorCode: 'SCHEMA_INCOMPATIBLE' },
+      { operationIndex: 1, committed: true, errorCode: null },
+    ]);
+    expect(saved).toEqual(['private B']);
+  } finally { await stop(); }
+});
+
+it('never gains an unapproved operation when current grants broaden', async () => {
+  const db = shared();
+  const first = renewable(db, 1, { permissions: { Mutation: {
+    additem: (_, { input }) => input.title !== 'private B',
+  } } });
+  await first.activate();
+  const { jobId } = (await first.submit()).data.transactionAsync;
+  const latest = renewable(db, 2);
+  await latest.activate();
+  const stop = latest.start();
+  try {
+    await expect.poll(async () => (await latest.read(jobId)).processed).toBe(2);
+    expect((await latest.read(jobId)).results).toMatchObject([
+      { operationIndex: 0, committed: true },
+      { operationIndex: 1, committed: false, errorCode: 'FORBIDDEN' },
+    ]);
+  } finally { await stop(); }
+});
+
+it('refuses a receipt if activation overtakes the read of its children', async () => {
+  const db = shared();
+  const first = renewable(db, 1);
+  const next = renewable(db, 2);
+  await first.activate();
+  const { jobId } = (await first.submit()).data.transactionAsync;
+  const get = db.store.getMany;
+  db.store.getMany = async keys => { await next.activate(); return get(keys); };
+  expect(await first.read(jobId)).toBeNull();
+});
+
+it('rejects a different enum meaning even if the public label still parses', async () => {
+  const db = shared();
+  const changes = value => ({
+    field: { title: { type: new GraphQLEnumType({ name: 'Choice', values: { A: { value } } }) } },
+  });
+  const first = renewable(db, 1, changes(1));
+  await first.activate();
+  const { data } = await graphql({
+    schema: first.schema, contextValue: { owner: 'opaque' },
+    source: 'mutation { transactionAsync(operations:[{additem:{title:A}}],bestEffort:true) { jobId } }',
+  });
+  const latest = renewable(db, 2, changes(2));
+  await latest.activate();
+  const stop = latest.start();
+  try {
+    await expect.poll(async () => (await latest.read(data.transactionAsync.jobId)).processed).toBe(1);
+    expect((await latest.read(data.transactionAsync.jobId)).results[0]).toMatchObject({ errorCode: 'SCHEMA_INCOMPATIBLE' });
+  } finally { await stop(); }
+});
+
+it('keeps an omitted default from silently changing its meaning on renewal', async () => {
+  const db = shared();
+  const first = renewable(db, 1, { defaultTitle: 'initial' });
+  await first.activate();
+  const { data } = await graphql({
+    schema: first.schema, contextValue: { owner: 'opaque' },
+    source: 'mutation { transactionAsync(operations:[{additem:{}}],bestEffort:true) { jobId } }',
+  });
+  const latest = renewable(db, 2, { defaultTitle: 'replacement' });
+  await latest.activate();
+  const stop = latest.start();
+  try {
+    await expect.poll(async () => (await latest.read(data.transactionAsync.jobId)).processed).toBe(1);
+    expect((await latest.read(data.transactionAsync.jobId)).results[0]).toMatchObject({ errorCode: 'SCHEMA_INCOMPATIBLE' });
+  } finally { await stop(); }
+});
+
+it('never settles a failed generation lookup as a business failure', async () => {
+  const db = shared();
+  const lookup = db.store.get;
+  let loseRead = false;
+  db.store.get = async key => {
+    if (loseRead && key.ownerKey === 'simfinity-generation') {
+      loseRead = false;
+      throw new Error('Unavailable');
+    }
+    return lookup(key);
+  };
+  let first = true;
+  const host = renewable(db, 1, { settings: { ...renewal(1), context: owner => {
+    if (first) { loseRead = true; first = false; }
+    return { owner };
+  } } });
+  await host.activate();
+  const { jobId } = (await host.submit()).data.transactionAsync;
+  const stop = host.start({ pollMs: 10, leaseMs: 120 });
+  try {
+    await expect.poll(() => host.errors.length).toBeGreaterThan(0);
+    await expect.poll(async () => (await host.read(jobId)).processed).toBe(2);
+    expect((await host.read(jobId)).status).toBe('SUCCEEDED');
+    expect(host.errors).toContainEqual(expect.objectContaining({ phase: 'persistence' }));
+  } finally { await stop(); }
+});
+
+it('rejects a different sealing key and never rebinds a family or reveals host contracts', async () => {
+  const db = shared();
+  const first = renewable(db, 1, { settings: renewal(1, () => 'internal-semantics') });
+  await first.activate();
+  const uuid = randomUUID();
+  const { jobId } = (await first.submit(uuid)).data.transactionAsync;
+  const settings = renewal(2);
+  settings.distributed.key = randomBytes(32);
+  const other = renewable(db, 2, { settings });
+  await expect(other.activate()).rejects.toMatchObject({ extensions: { code: 'SCHEMA_GENERATION_CONFLICT' } });
+  expect(await other.read(jobId)).toBeNull();
+  const stored = JSON.stringify([...db.jobs.values()]);
+  for (const value of ['internal-semantics', 'session-token', 'private A', uuid]) expect(stored).not.toContain(value);
+  expect((await first.submit(uuid)).data.transactionAsync.jobId).toBe(jobId);
+});
+
+it('rejects missing or asynchronous semantic identities without persisting an input', async () => {
+  for (const contract of [() => '', () => 'x'.repeat(129), () => { throw new Error('secret'); }, async () => { throw new Error('secret'); }]) {
+    const db = shared();
+    const host = renewable(db, 1, { settings: renewal(1, contract) });
+    await host.activate();
+    const response = await host.submit();
+    expect(response.errors[0].extensions.code).toBe('SCHEMA_INCOMPATIBLE');
+    expect(response.errors[0].message).not.toContain('secret');
+    expect(db.jobs.size).toBe(1);
+  }
 });

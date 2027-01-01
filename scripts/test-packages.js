@@ -236,6 +236,7 @@ const coreSource = `import assert from 'node:assert/strict';
   const runtime = createRuntime(adapter);
   assert.equal(typeof runtime.configureEntityChanges, 'function');
   assert.equal(typeof runtime.startMutationWorker, 'function');
+  assert.equal(typeof runtime.activateMutationSchema, 'function');
   runtime.connect(null, type, 'coreBook', 'coreBooks');
   assert.equal(runtime.registerQuery, undefined);
   runtime.registerCustomQuery('coreRead', '', null, GraphQLString, (...args) => {
@@ -506,6 +507,7 @@ const sqlSource = `import assert from 'node:assert/strict';
   const api = createSQL({ plugin });
   assert.equal(typeof api.configureEntityChanges, 'function');
   assert.equal(typeof api.startMutationWorker, 'function');
+  assert.equal(typeof api.activateMutationSchema, 'function');
   api.connect(null, book, 'sqlBook', 'sqlBooks');
   assert.equal(api.registerQuery, undefined);
   api.registerCustomQuery('sqlRead', '', undefined, GraphQLString, (...args) => {
@@ -668,6 +670,7 @@ const postgresSource = `import assert from 'node:assert/strict';
   assert.equal(typeof configureEntityChanges, 'function');
   assert.equal(typeof api.configureEntityChanges, 'function');
   assert.equal(typeof api.startMutationWorker, 'function');
+  assert.equal(typeof api.activateMutationSchema, 'function');
   assert.notEqual(api.configureEntityChanges, configureEntityChanges);
   assert.throws(() => configureAfterCommit({ onError: 42 }), (error) => error.getCode() === 'INVALID_AFTER_COMMIT_OPTIONS');
   api.connect(null, bookType, 'postgresBook', 'postgresBooks');
@@ -829,6 +832,7 @@ const mongoSource = `import assert from 'node:assert/strict';
   assert.equal(legacyEntry.configureAfterCommit, simfinity.configureAfterCommit);
   assert.equal(typeof simfinity.configureEntityChanges, 'function');
   assert.equal(typeof simfinity.startMutationWorker, 'function');
+  assert.equal(typeof simfinity.activateMutationSchema, 'function');
   assert.equal(legacyEntry.configureEntityChanges, simfinity.configureEntityChanges);
   assert.throws(() => simfinity.configureAfterCommit({ onError: 42 }), (error) => error.getCode() === 'INVALID_AFTER_COMMIT_OPTIONS');
   assert.equal(simfinity.registerQuery, undefined);
@@ -1670,6 +1674,10 @@ plugin.compileMutationJob?.(plugin.describeSchema(plan), { kind: 'getMany', keys
 if (plugin.compileMutationJob?.supportsClaims) {
   plugin.compileMutationJob(plugin.describeSchema(plan), { kind: 'claim', scope: 'test', leaseMs: 5000, status: 'token' });
   plugin.compileMutationJob(plugin.describeSchema(plan), { kind: 'getMany', keys: [] });
+}
+if (plugin.compileMutationJob?.supportsRenewal) {
+  const job = {} as import('@simtlix/simfinity-core').MutationJob;
+  plugin.compileMutationJob(plugin.describeSchema(plan), { kind: 'replace', job, expectedStatus: 'RUNNING:token', requireLease: true });
 }
 void [localPlugin, inferredPlugin, distributedPlugin, incompleteClaims];
 // Optional members of later releases; the 3.5.9-shaped plugin above keeps compiling without them.
@@ -2522,7 +2530,11 @@ api.createSchema(null, null, null, {
 const batchOption: Equals<AsyncMutationOptions['bestEffort'], boolean | undefined> = true;
 const durable: AsyncMutationOptions['distributed'] = { revision: 'v1', key: new Uint8Array(32) };
 const stopWorker: () => Promise<void> = api.startMutationWorker(schema, { pollMs: 500, leaseMs: 60000 });
-void [durable, stopWorker];
+const renewing: AsyncMutationOptions['distributed'] = {
+  ...durable, renewal: { family: 'catalog', generation: 2, contract: ({ operation, typeName }) => operation + typeName },
+};
+const activation: Promise<void> = api.activateMutationSchema(schema);
+void [durable, renewing, activation, stopWorker];
 // @ts-expect-error A string is not a binary encryption key.
 const invalidWorker: AsyncMutationOptions['distributed'] = { revision: 'v1', key: 'secret' };
 const stepStatus: import('@simtlix/simfinity-core').MutationJob['status'] = 'RUNNING:2';
@@ -2855,6 +2867,7 @@ const client = new SimfinityClient('/graphql', { descriptor, fetch: async () => 
 await client.init(); assert.deepEqual(await client.find('Item').fields('id name').exec(), [{ id: 'opaque', name: 'packed' }]);
 await assert.rejects(client.addAsync('Item', { name: 'disabled' }), /mutation/i);
 await assert.rejects(client.updateMany('Item', {}, {}), /updateMany/);
+await assert.rejects(client.mutationJobByKey('unknown'), /mutationJob/);
 await assert.rejects(client.mutationJob('unknown'), /mutationJob/);`,
     types: `import SimfinityClient, { type SimfinityClientOptions, type FilterGroup, type ClientDescriptorDocument } from '@simtlix/simfinity-js-client';
 const options: SimfinityClientOptions = { fetch: globalThis.fetch, prepareHeaders: async (headers) => { headers.Authorization = 'Bearer test'; } };
@@ -2880,6 +2893,8 @@ void client.updateManyAsync('booking', group, { note: 'ok' }, jobOptions);
 const handle: Promise<import('@simtlix/simfinity-js-client').MutationJobHandle> =
   client.transactionAsync([{ addbooking: {} }], { name: 'saveBookings', bestEffort: true, ...jobOptions });
 void handle.then(({ jobId }) => client.mutationJob(jobId)).then(job => job?.results[0]?.version?.toFixed());
+void client.mutationJobByKey(jobOptions.idempotencyKey).then(job => job?.results[0]?.operationIndex.toFixed());
+void client.mutationJobByKey<{ jobId: string }>(jobOptions.idempotencyKey, 'jobId').then(job => job?.jobId.toLowerCase());
 // @ts-expect-error Independent commits require a boolean.
 client.transactionAsync([], { bestEffort: 'true' });
 void client.findView('upcoming', { date: '2026-10-30' });

@@ -66,10 +66,16 @@ export const compileMutationJob = (database, operation) => {
     text: `SELECT job FROM ${table} WHERE ${condition}`,
     values: [jobId, JSON.stringify(key)],
   };
-  if (kind === 'replace') return {
-    text: `UPDATE ${table} SET job = $3::jsonb WHERE ${condition} RETURNING 1`,
-    values: [jobId, JSON.stringify(key), JSON.stringify(job)],
-  };
+  if (kind === 'replace') {
+    if (operation.requireLease !== undefined && (operation.requireLease !== true || !running.test(expectedStatus))) invalid();
+    const lease = operation.requireLease ? ` AND jsonb_typeof(job->'readyAt') = 'number'
+      AND (job->>'readyAt')::bigint > floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint` : '';
+    return {
+      text: `UPDATE ${table} SET job = $3::jsonb WHERE ${condition}${lease} RETURNING 1`,
+      values: [jobId, JSON.stringify(key), JSON.stringify(job)],
+    };
+  }
   throw new SimfinityError('Unknown mutation job operation', 'INVALID_RECORD_OPERATION', 500);
 };
 compileMutationJob.supportsClaims = true;
+compileMutationJob.supportsRenewal = true;

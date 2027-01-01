@@ -8,6 +8,7 @@ import { requireNativeAuth } from './auth/native.js';
 import { authorizeOperation, isGeneratedMutationRoot } from './auth/operation-entries.js';
 import { distributedMutations, readDistributedOptions } from './distributed-mutations.js';
 import { createJobResults } from './mutation-results.js';
+import { GenerationConflict, GenerationUnavailable, operationContract } from './mutation-renewal.js';
 import { submission } from './mutation-submission.js';
 import { snapshotArguments } from './operation-input.js';
 import SimfinityError from './errors/simfinity.error.js';
@@ -125,7 +126,8 @@ const report = (options, job, phase, errorCode = 'MUTATION_FAILED', operationInd
 const receiptUnavailable = 'MUTATION_RECEIPT_UNAVAILABLE';
 const persist = async (options, job, action) => {
   try { return await action(); }
-  catch {
+  catch (error) {
+    if (error instanceof GenerationConflict) throw error;
     report(options, job, 'persistence', receiptUnavailable);
     throw new SimfinityError('Mutation receipt unavailable', receiptUnavailable, 503);
   }
@@ -170,7 +172,7 @@ const advance = (job, outcome) => {
   return { ...job, results, committed, status, finishedAt: new Date().toISOString() };
 };
 
-const run = async (store, options, pending, execute, classifyThrown, operations, defer) => {
+const run = async (store, options, pending, execute, classifyThrown, operations, defer, replace = store.replace.bind(store)) => {
   // A distributed child arrives already claimed. Its exact lease token
   // must survive until the conditional success or failure replacement.
   let claimed = !!pending.parentId;
@@ -192,11 +194,14 @@ const run = async (store, options, pending, execute, classifyThrown, operations,
         // A retry stages a fresh candidate from the same confirmed prefix.
         success = step ? advance(job, { ...step, ...result })
           : { ...job, status: 'SUCCEEDED', finishedAt: new Date().toISOString(), ...result };
-        if (!await store.replace(success, job.status, session)) throw new Error('Job status changed');
+        if (!await replace(success, job.status, session)) throw new Error('Job status changed');
       };
       await execute(context, finish, step);
       job = success;
     } catch (error) {
+      // A retired generation or an unavailable generation record cannot
+      // authorize a terminal outcome. Let the claim owner handle handover.
+      if (error instanceof GenerationConflict || error instanceof GenerationUnavailable) throw error;
       const indexed = error instanceof AsyncOperationFailure;
       const cause = indexed ? error.cause : error;
       const errorCode = publicCode(cause, store, classifyThrown);
@@ -216,7 +221,7 @@ const run = async (store, options, pending, execute, classifyThrown, operations,
       }
       // Close PENDING first if the claim threw. A delayed claim then either
       // loses that race or has already moved this run to RUNNING.
-      const recorded = (!claimed && await store.replace(failure, 'PENDING')) || await store.replace(failure, job.status);
+      const recorded = (!claimed && await store.replace(failure, 'PENDING')) || await replace(failure, job.status);
       if (recorded) {
         report(options, pending, 'execute', errorCode, step && claimed ? step.operationIndex : failure.operationIndex);
         if (!claimed) return;
@@ -253,8 +258,18 @@ const operationInfo = (schema, field, args) => {
   };
 };
 
+const restoreOperation = (schema, field, renewal, input, step, contracts, validateBatch) => {
+  if (contracts?.[step.operationIndex] === null) throw new ForbiddenError();
+  const { signature, restored } = operationContract(schema, field, renewal, input, step, validId);
+  if (contracts?.[step.operationIndex] !== signature) {
+    throw new SimfinityError('Operation incompatible with current schema', 'SCHEMA_INCOMPATIBLE', 409);
+  }
+  validateBatch([restored]);
+  return { operations: [restored] };
+};
+
 export const addAsyncMutations = ({
-  query, mutation, adapter, models, options, hasApplicationResolver, classifyThrown, validateBatch, batchIdentity, versioned,
+  query, mutation, adapter, models, options, hasApplicationResolver, classifyThrown, validateBatch, authorizeStep, batchIdentity, versioned,
 }) => {
   if (typeof adapter.mutationJobs !== 'function') throw invalid('adapter lacks mutation job storage');
   const store = adapter.mutationJobs(models);
@@ -270,6 +285,7 @@ export const addAsyncMutations = ({
     store, options, adapter, model: models[0], capacity: available,
     alert: (row = { jobId: '', operation: 'claim' }) => report(options, row, 'persistence', receiptUnavailable),
   });
+  const renewal = options.distributed?.renewal;
   let startWorker;
   const sets = Object.values(mutation.getFields()).some(field => field.extensions.simfinityMutation?.operation === 'update_many');
   const { handle, job } = jobTypes(sets, query, hasApplicationResolver, options.bestEffort, versioned);
@@ -279,10 +295,18 @@ export const addAsyncMutations = ({
   reads.fields.mutationJob = {
     description: 'Read a mutation receipt for the current owner.',
     extensions: { simfinityMutationJob: true },
-    type: job, args: { jobId: { type: new GraphQLNonNull(GraphQLID) } },
-    async resolve(parent, { jobId }, context, info) {
+    type: job,
+    args: renewal ? { jobId: { type: GraphQLID }, idempotencyKey: { type: GraphQLID } }
+      : { jobId: { type: new GraphQLNonNull(GraphQLID) } },
+    async resolve(parent, args, context, info) {
       requireNativeAuth(info.schema);
       const ownerKey = await identify(options.ownerKey, context);
+      if (renewal && (Object.keys(args).length !== 1 || (args.jobId ?? args.idempotencyKey) == null)) {
+        throw new SimfinityError('Expected one receipt selector', 'INVALID_INPUT', 400);
+      }
+      const jobId = args.jobId ?? submission(args.idempotencyKey, {
+        namespace: options.namespace, ownerKey, family: renewal.family,
+      }).jobId;
       if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(jobId)) return null;
       const key = { jobId, namespace: options.namespace, ownerKey };
       // A read can take a PENDING or RUNNING snapshot and complete after
@@ -291,7 +315,7 @@ export const addAsyncMutations = ({
       const found = await lookup(store, key, options);
       // Another executor may be about to claim PENDING. A read cannot
       // cancel that work or declare interruption from local absence.
-      if (found?.parentId) return null;
+      if (found?.parentId || found?.generation !== undefined || (args.idempotencyKey && !found?.batchScope)) return null;
       if (found?.batchScope) {
         if (!distributed) return null;
         return persist(options, found, () => distributed.read(found));
@@ -316,17 +340,21 @@ export const addAsyncMutations = ({
     if (Object.hasOwn(writes.fields, name)) throw invalid(`${name} is reserved`);
     const { resolve, args: config } = writes.fields[field.name];
     const independent = transaction && options.bestEffort;
-    const execute = async (schema, input, idempotencyKey, context, finish, step) => {
+    const authorize = async (schema, input, idempotencyKey, context, step) => {
       const roots = schema.getMutationType().getFields();
-      // A rule sees the whole submission, but the transaction grant must
-      // permit the actual singleton. Never give rules the retained batch.
+      // Strict workers present the original batch to the async grant. Renewal
+      // requires independent grants on the singleton at admission and execution.
       const submitted = step ? snapshotArguments(input, field.args) : { ...input };
       if (independent) submitted.bestEffort = !!step;
       if (idempotencyKey !== undefined) submitted.idempotencyKey = idempotencyKey;
       await authorizeOperation(roots[name], undefined, submitted, context, operationInfo(schema, roots[name], submitted));
-      const args = step ? snapshotArguments({ operations: [input.operations[step.operationIndex]] }, field.args) : input;
+      const args = step ? snapshotArguments({ operations: [input.operations[renewal ? 0 : step.operationIndex]] }, field.args) : input;
       const info = operationInfo(schema, roots[field.name], args);
       await authorizeOperation(roots[field.name], undefined, args, context, info);
+      return { args, info, roots };
+    };
+    const execute = async (schema, input, idempotencyKey, context, finish, step) => {
+      const { args, info, roots } = await authorize(schema, input, idempotencyKey, context, step);
       if (!step) return resolve(undefined, args, context, info, (session, value) => finish(session, summarize(field, roots, value)));
       let id = null;
       const capture = record => { id = resultId(record); };
@@ -336,19 +364,22 @@ export const addAsyncMutations = ({
     };
     if (transaction && distributed) {
       startWorker = schema => {
-        const start = distributed.bind(schema, async (row, { input, steps, idempotencyKey }, defer) => {
+        const start = distributed.bind(schema, async (row, { input, steps, idempotencyKey, contracts }, defer, replace) => {
           const step = steps[row.operationIndex];
-          const perform = (context, finish) => {
+          const perform = async (context, finish) => {
             requireNativeAuth(schema);
-            const restored = snapshotArguments(input, field.args, (type, value) => type.parseValue(value));
-            validateBatch(restored.operations);
+            if (renewal && !await distributed.generation.current()) throw new GenerationConflict();
+            const restored = renewal
+              ? restoreOperation(schema, field, renewal, input, step, contracts, validateBatch)
+              : snapshotArguments(input, field.args, (type, value) => type.parseValue(value));
+            if (!renewal) validateBatch(restored.operations);
             return execute(schema, restored, idempotencyKey, context, finish, step);
           };
           activity(1, row);
-          try { await run(store, options, row, perform, classifyThrown, [step], defer); }
+          try { await run(store, options, row, perform, classifyThrown, [step], defer, replace); }
           finally { activity(-1, row); }
         });
-        return (...args) => resource.runInAsyncScope(start, undefined, ...args);
+        return { start: (...args) => resource.runInAsyncScope(start, undefined, ...args), activate: distributed.generation?.activate };
       };
     }
     writes.fields[name] = {
@@ -371,7 +402,7 @@ export const addAsyncMutations = ({
         // Object-valued enum tokens are local to a schema. Persist their public
         // names and restore the worker's own tokens before authorization.
         const request = durable ? snapshotArguments(input, field.args, (type, value) => type.serialize(value)) : input;
-        const { jobId, requestHash } = submission(args.idempotencyKey, owner, field.name,
+        const { jobId, requestHash } = submission(args.idempotencyKey, renewal ? { ...owner, family: renewal.family } : owner, field.name,
           batch ? { ...request, bestEffort: true, ...(durable && { scope: distributed.scope }) } : input);
         const key = { jobId, ...owner };
         const pending = {
@@ -387,6 +418,11 @@ export const addAsyncMutations = ({
           }
           return { jobId };
         };
+        if (durable && renewal) {
+          if (!await persist(options, pending, distributed.generation.current)) throw new GenerationConflict();
+          const prior = await recover();
+          if (prior) return prior;
+        }
         let operations;
         if (batch) {
           try { operations = validateBatch(input.operations); }
@@ -407,7 +443,25 @@ export const addAsyncMutations = ({
         try {
           let create = () => insert(store, pending, key);
           if (durable) {
-            const admit = distributed.prepare(pending, { input: request, steps: operations, idempotencyKey: args.idempotencyKey });
+            const contracts = [];
+            if (renewal) {
+              for (const step of operations) {
+                const { signature, restored } = operationContract(schema, field, renewal, request, step, validId);
+                try {
+                  const single = { operations: [restored] };
+                  const { args: checked, info } = await authorize(schema, single, args.idempotencyKey, context, step);
+                  await authorizeStep(checked.operations, context, info);
+                  contracts.push(signature);
+                } catch (error) {
+                  if (!(error instanceof ForbiddenError)) throw new ForbiddenError();
+                  // A later permission expansion cannot authorize a denied row.
+                  contracts.push(null);
+                }
+              }
+            }
+            const admit = distributed.prepare(pending, {
+              input: request, steps: operations, idempotencyKey: args.idempotencyKey, ...(renewal && { contracts }),
+            });
             create = async () => {
               try { return await admit(); }
               catch (error) {

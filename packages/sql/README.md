@@ -11,6 +11,8 @@
 
 Most applications install [`@simtlix/simfinity-postgres`](https://www.npmjs.com/package/@simtlix/simfinity-postgres), which brings this package in. Install it directly when you compose the runtime and the plugin yourself, or when you write a plugin for another engine.
 
+In source after 3.27.0, a claim-capable plugin opts into renewable independent batches with `compileMutationJob.supportsRenewal = true`. Support transactional claims and enforce `requireLease` on conditional replacements against the database clock. Existing plugins keep their previous capabilities.
+
 **[Documentation](https://simtlix.github.io/simfinity.js/)** ·
 **[SQL core & plugins](https://simtlix.github.io/simfinity.js/guide/sql-plugins.html)** ·
 **[Plugin authoring](https://simtlix.github.io/simfinity.js/guide/plugin-authoring.html)** ·

@@ -413,15 +413,19 @@ export interface SQLPlugin<
    * GetMany returns matching job columns for a single owner.
    * Claim atomically takes one due operation in the given scope using the database clock,
    * sets the supplied fencing status and lease expiry and returns the new job or no rows.
+   * Only a compiler marked supportsRenewal: true receives requireLease on replace.
+   * This adds a check that the stored lease for the exact running token is still
+   * valid at replacement time according to the database clock.
    */
   compileMutationJob?: ((description: Description, operation:
     | { kind: 'create'; job: MutationJob }
     | { kind: 'get'; key: MutationJobKey }
-    | { kind: 'replace'; job: MutationJob; expectedStatus: MutationJob['status'] }
+    | { kind: 'replace'; job: MutationJob; expectedStatus: MutationJob['status']; requireLease?: true }
   ) => SQLStatement) & (
-    | { readonly supportsClaims?: never }
+    | { readonly supportsClaims?: never; readonly supportsRenewal?: never }
     | {
       readonly supportsClaims: true;
+      readonly supportsRenewal?: true;
       // A generic overload preserves contextual typing of the original three operations.
       <D extends Description>(description: D, operation:
         | { kind: 'getMany'; keys: MutationJobKey[] }

@@ -514,7 +514,19 @@ export interface AsyncMutationOptions {
   bestEffort?: boolean;
   /** Persist independent requests for competing database workers. Requires bestEffort.
    * Change revision for incompatible handler changes. Supply a dedicated random 32-byte secret. */
-  distributed?: { revision: string; key: Uint8Array };
+  distributed?: {
+    revision: string;
+    key: Uint8Array;
+    /** Opt in only for independent operations whose meaning the host can identify. */
+    renewal?: {
+      /** Opaque stable identity within this namespace. Never reuse it for another data or policy boundary. */
+      family: string;
+      /** Positive safe integer assigned by the authoritative publisher. */
+      generation: number;
+      /** Pure, synchronous semantic identity for this operation. The input uses public enum names. */
+      contract(step: { operation: string; typeName: string; input: Record<string, unknown> }): string;
+    };
+  };
   namespace: string;
   /** Stable, unique within the namespace and stored verbatim. Derive from trusted context, never credentials. */
   ownerKey(context: any): string | Promise<string>;
@@ -547,6 +559,9 @@ export interface MutationJob extends MutationJobKey {
   finishedAt?: string;
   requestHash?: string;
   bestEffort?: true;
+  /** Internal generation record, never a public job. */
+  generation?: number;
+  fence?: string;
   /** Distributed parent. The authenticated ciphertext is never exposed by GraphQL. */
   batchScope?: string;
   children?: string[];
@@ -568,7 +583,7 @@ export interface MutationJob extends MutationJobKey {
   }>;
   operation: string;
   /** Compare the entire token on replace. Only the internal store sees the intermediate position. */
-  status: 'PENDING' | 'RUNNING' | `RUNNING:${string}` | 'SUCCEEDED' | 'PARTIAL' | 'FAILED';
+  status: 'PENDING' | `GENERATION:${string}` | 'RUNNING' | `RUNNING:${string}` | 'SUCCEEDED' | 'PARTIAL' | 'FAILED';
   total: number;
   committed: number;
   errorCode?: string;
@@ -678,6 +693,8 @@ export interface Runtime<Model = any, Session = any> {
   configureAfterCommit(options?: AfterCommitOptions): void;
   /** Configure best-effort publication and subscription access for this runtime. */
   configureEntityChanges(options: EntityChangeOptions): void;
+  /** Publish this original authorized schema's generation for renewable independent jobs. */
+  activateMutationSchema(schema: GraphQLSchema): Promise<void>;
   /** Start one database poller after initialization and authorization. Await the returned function to stop and drain. */
   startMutationWorker(schema: GraphQLSchema, options?: { pollMs?: number; leaseMs?: number }): () => Promise<void>;
   /** The same process-wide setting as the root `configureQueryLimits`. */
@@ -912,11 +929,13 @@ export interface DatabaseAdapter<Model = any, Session = any> {
     create(job: MutationJob, session?: Session): Promise<boolean>;
     /** For distributed batches, on the primary, within one owner and namespace. */
     getMany?(keys: MutationJobKey[]): Promise<MutationJob[]>;
+    /** Transactional claims, generation records and database-clock lease guards. */
+    readonly supportsRenewal?: true;
     /** Atomically reserve one due operation with a database-clock lease and exact status token. */
-    claim?(scope: string, leaseMs: number, status: string): Promise<MutationJob | null>;
+    claim?(scope: string, leaseMs: number, status: string, session?: Session): Promise<MutationJob | null>;
     isDuplicateKey?(error: unknown): boolean;
     get(key: MutationJobKey): Promise<MutationJob | null>;
-    replace(job: MutationJob, expectedStatus: MutationJob['status'], session?: Session): Promise<boolean>;
+    replace(job: MutationJob, expectedStatus: MutationJob['status'], session?: Session, options?: { requireLease: true }): Promise<boolean>;
   };
   /**
    * Creates the model of a registered type. Its fields include virtual fields; see `prepare()`. A type

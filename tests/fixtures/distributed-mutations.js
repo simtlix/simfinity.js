@@ -5,7 +5,9 @@ import { auth, createMongoAdapter, createRuntime } from '@simtlix/simfinity-js';
 import { postgresPlugin } from '@simtlix/simfinity-postgres';
 import { createSQLAdapter } from '../../packages/sql/src/adapter.js';
 
-const [, , engine, namespace, mode, variant] = process.argv;
+const [, , engine, namespace, mode, config] = process.argv;
+const variant = config.startsWith('{') ? JSON.parse(config) : config;
+const { generation, family = 'independent', rival, changedTitle } = variant;
 const pool = engine === 'postgres' && new pg.Pool({ connectionString: process.env.SIMFINITY_POSTGRES_URI });
 const adapter = pool
   ? createSQLAdapter(postgresPlugin({ pool, schema: namespace }))
@@ -44,8 +46,14 @@ const run = async () => {
   const api = createRuntime(adapter);
   const Item = new GraphQLObjectType({
     name: 'Item',
-    extensions: { concurrency: { mode: 'optimistic' } },
-    fields: { id: { type: GraphQLID }, title: { type: GraphQLString } },
+    extensions: {
+      concurrency: { mode: 'optimistic' },
+      scope: { find({ args, context }) { if (context.hidden) args.title = { value: 'not-visible' }; } },
+    },
+    fields: {
+      id: { type: GraphQLID }, title: { type: GraphQLString },
+      ...(generation && { legacy: { type: GraphQLString, extensions: { readOnly: generation >= 2 } } }),
+    },
   });
   api.connect(null, Item, 'item', 'items', {
     async onSaved(record) {
@@ -62,9 +70,20 @@ const run = async () => {
     transaction: { types: [Item] },
     asyncMutations: {
       bestEffort: true, namespace,
-      distributed: { revision: 'v1', key: Buffer.alloc(32, 1) },
+      distributed: {
+        revision: generation ? `v${generation}${rival ? '-alternate' : ''}` : 'v1', key: Buffer.alloc(32, 1),
+        ...(generation && { renewal: {
+          family, generation,
+          contract: ({ input }) => input.title === changedTitle ? 'replacement-option' : 'original-option',
+        } }),
+      },
       ownerKey: context => context.id,
-      context(id) {
+      async context(id) {
+        if (generation === 1 && id === 'stale-grant') {
+          held = id;
+          await pause('denied');
+          return null;
+        }
         if (variant === 'outage') {
           offlineUntil ??= Date.now() + 1000;
           if (Date.now() < offlineUntil) throw new Error('Identity service unavailable');
@@ -78,27 +97,31 @@ const run = async () => {
     Mutation: { additem: (_, args, context) => context.allowed },
   }, { defaultPolicy: 'ALLOW' }).onSchemaChange({ schema });
   await adapter.initialize(pool && mode === 'join' ? { mode: 'validate' } : undefined);
-  const request = async (source, owner, variableValues) => {
-    const contextValue = { id: owner, allowed: true };
+  const request = async (source, owner, variableValues, hidden) => {
+    const contextValue = { id: owner, allowed: true, hidden };
     const { data, errors } = await graphql({ schema, source, variableValues, contextValue });
     if (errors) throw errors[0];
     return data;
   };
-  const handle = async ({ command, owner, titles, key, jobId, pause: stage, leaseMs }) => {
+  const handle = async ({ command, owner, titles, key, jobId, pause: stage, leaseMs, hidden }) => {
+    if (command === 'activate') {
+      await api.activateMutationSchema(schema);
+      return { active: true };
+    }
     if (command === 'submit') {
-      const list = titles.map(title => `{additem:{title:${JSON.stringify(title)}}}`);
-      const data = await request(`mutation Submit($key: ID!) {
-        transactionAsync(bestEffort:true,idempotencyKey:$key,operations:[${list.join(',')}]) { jobId }
-      }`, owner, { key });
+      const operations = titles.map(title => ({ additem: typeof title === 'string' ? { title } : title }));
+      const data = await request(`mutation Submit($key: ID!, $operations: [TransactionOperation!]!) {
+        transactionAsync(bestEffort:true,idempotencyKey:$key,operations:$operations) { jobId }
+      }`, owner, { key, operations });
       return data.transactionAsync;
     }
     if (command === 'read') {
-      return request(`query Read($jobId: ID!) {
-        mutationJob(jobId:$jobId) {
-          status total processed committed results { operationIndex id version committed errorCode }
+      return request(`query Read($value: ID!) {
+        mutationJob(${key ? 'idempotencyKey' : 'jobId'}:$value) {
+          jobId status total processed committed results { operationIndex id version committed errorCode }
         }
         items { title id }
-      }`, owner, { jobId });
+      }`, owner, { value: key ?? jobId }, hidden);
     }
     if (command === 'work') {
       barrier = stage;
@@ -119,5 +142,5 @@ const run = async () => {
   process.send({ ready: true });
 };
 
-const report = error => process.send({ error: error.stack });
+const report = error => process.send({ error: error.stack, code: error.extensions?.code });
 run().catch(report);

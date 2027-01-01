@@ -203,6 +203,68 @@ CREATE INDEX simfinity_due_jobs ON my_schema.__simfinity_mutation_jobs
 
 Keep batches small. Each entry requires a full request read for authorization. A poll reads the child receipts by indexed ID and selected record metadata uses scoped queries. Keep parent and children together through the retry window. The stored parent is immutable, so use all child outcomes to establish completion. Remove a completed group together by its unique run identity, including the encrypted payload. Never expire unfinished rows. Deletion also ends idempotency protection.
 
+### Renew an independent batch schema
+
+**In source after 3.27.0.** By default, a distributed batch still requires the exact original schema binding. For independent imports, a host can explicitly allow a newer schema to finish pending work in the same logical family. The host must know how to identify the meaning of each operation and must be able to authorize each row independently.
+
+The following example assumes a registered `Serie` type, a published generation from the host and a stable implementation for `addserie` with a single `name` input. The contract deliberately rejects every other shape. Keep the secret, namespace, family, owner lookup and storage identity stable across generations.
+
+```javascript
+const schema = api.createSchema(null, null, null, {
+  transaction: { types: [Serie] },
+  asyncMutations: {
+    namespace: 'catalog-imports',
+    ownerKey: context => context.principal.key,
+    context: key => loadAuthorizedContext(key),
+    bestEffort: true,
+    distributed: {
+      key: batchEncryptionKey,
+      revision: manifest.executionRevision,
+      renewal: {
+        family: 'catalog-series',
+        generation: manifest.generation,
+        contract({ operation, typeName, input }) {
+          if (operation !== 'addserie' || typeName !== 'Serie'
+            || Object.keys(input).length !== 1 || typeof input.name !== 'string') {
+            throw new Error('Unsupported operation');
+          }
+          return 'create-series-by-name-v1';
+        },
+      },
+    },
+  },
+});
+
+// Initialize storage and apply the native auth plugin to this exact schema first.
+await api.activateMutationSchema(schema);
+const stop = api.startMutationWorker(schema);
+```
+
+**Activation.** The host chooses a positive safe integer `generation` from one authoritative publication sequence. Call `activateMutationSchema` only with an approved manifest. Await it before routing renewable submissions or reads to the new schema. All nodes can repeat the same activation. A lower generation, a different binding at the same generation or a different key conflicts. A higher generation can skip intermediate generations. If another publisher wins, reload the authoritative manifest and check it again. Never manufacture a higher number on a stale node. After a lost response, repeating the same activation is safe.
+
+- Give each distinct policy and data boundary its own opaque `family`. Never reuse one for a different record population. The execution binding includes the generation, revision, schema variant and printed schema. Change `revision` and advance the generation whenever application behavior or permissions change outside the schema. The runtime cannot detect two different implementations that claim the same revision and print the same schema.
+- The job store keeps one permanent generation record per namespace and family. An admission, claim, deferral or settlement must write that exact generation inside its transaction. This shared record can add contention. A successful settlement also checks the exact claim and the database lease in the business transaction. If publication wins, the old attempt rolls back and releases its claim or lets it expire. If settlement wins, the effect and receipt commit together before publication. No broadcast, historical runtime or background migration is needed. Drain old workers with `await stop()`.
+- Activation controls renewable work only. The host still routes ordinary requests, refreshes discovery, rebuilds live authority and coordinates any physical schema changes. Use compatible database migrations. A controller may run in a rolled-back attempt. Use committed hooks and independent idempotency for external effects.
+
+**Operation meaning.** The synchronous `contract` function receives a copy of one operation's input, with public enum names. It must be pure and return a stable non-secret string under the same limits as `namespace`. Use the immutable definitions of that schema. Include the meaning of every relevant field, default, option, relation, validation rule, action, controller and storage mapping. For dynamic input, use an unambiguous identity for the definitions used by this row. Include server defaults even for omitted fields. An unchanged label or ordinal alone is insufficient. If the host cannot prove equivalence, change the identity or reject the operation. Do not use this option for dependencies between entries or policies requiring the entire original batch at execution.
+
+At admission the normal async grant sees the batch. Each row also needs both transaction grants on the singleton and the generated operation grant. A denied row stays denied even if permissions broaden. The encrypted request retains the original indices and compatibility signatures. A worker reconstructs current authority for each claim, re-coerces the single pending operation, compares the typed shape, defaults, enum interpretation and host contract, then runs current singleton grants and the usual native operation, scopes and controllers. Use scalar inputs that round-trip through GraphQL input coercion. A field removal, a changed meaning or a newly required input can fail just that row with `SCHEMA_INCOMPATIBLE`. A new optional field can leave earlier inputs valid. No names, values or permissions are migrated. Failures keep their original index. Confirmed siblings are immutable and result IDs and versions remain subject to current visibility.
+
+**Recover a missing acknowledgement.** Save a random UUIDv4 per submission before sending it. With renewal enabled, the existing `mutationJob` query requires exactly one selector. The key selector only finds independent distributed submissions. It works even when the old input can no longer be parsed.
+
+```graphql
+query RecoverImport($key: ID!) {
+  mutationJob(idempotencyKey: $key) {
+    jobId status total processed committed
+    results { operationIndex committed errorCode id version }
+  }
+}
+```
+
+Use [the client helper](./client#native-jobs-and-set-updates) or [the existing MCP tool](./mcp#native-jobs-and-set-updates) with the active schema. A missing or inaccessible receipt can return null. Reconcile before attempting a write. Reusing the key with the same source, mode and coerced request recovers the existing handle while retained. Changed arguments conflict. A deliberate retry of a failed row is a new submission.
+
+**Rollout.** Start with a fresh namespace and no outstanding old keys. Enabling renewal adds the family to keyed submission identity on this schema, including mode-conflict detection. It does not adopt previous strict jobs. Finish those on their original schemas and keep the original readers through their recovery windows. Keep the generation record out of receipt cleanup. Deleting a completed group ends its recovery window. Use the bundled transactional stores or an adapter implementing `supportsRenewal`, transactional claims and lease-checked replacements. No new database table is needed.
+
 ### Read the outcome
 
 The table below describes the default atomic mode. See [independent operations](#commit-independent-operations) for partial results.

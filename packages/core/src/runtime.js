@@ -4781,6 +4781,13 @@ const createSchema = (includedQueryTypes, includedMutationTypes, includedCustomM
         const row = await adapter.getById(model, id, session, { plain: true, projection: { version: 1 } });
         return row ? { id, version: readStoredVersion(row.version, { typeName, id }) } : { id: null };
       },
+      async authorizeStep(list, context, info) {
+        const { steps, snapshot } = prepareTransaction(built.state, list);
+        const [{ key, entry }] = steps;
+        const roots = exposedOperationRoots(steps, info.parentType);
+        const args = entry.operation === operations.DELETE ? snapshot[0][key] : { input: snapshot[0][key] };
+        await authorizeTransactionOperation(roots.get(key), undefined, args, context, info);
+      },
       validateBatch(list) {
         const { steps, referencePlan } = prepareTransaction(built.state, list);
         if (referencePlan.length) {
@@ -5152,6 +5159,7 @@ function formatArgs(argsArray) {
     configureAfterCommit: afterCommit.configure,
     configureEntityChanges: shared.entityChanges.configure,
     startMutationWorker: shared.workers.start,
+    activateMutationSchema: shared.workers.activate,
     connect,
     addNoEndpointType,
     createSchema,

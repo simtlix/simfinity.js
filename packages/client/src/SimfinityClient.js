@@ -902,7 +902,15 @@ export default class SimfinityClient {
     return this._submit(this._setMutation(typeName), { where, patch }, options);
   }
 
-  async mutationJob(jobId, fields) {
+  mutationJob(jobId, fields) {
+    return this._readMutationJob({ jobId }, fields);
+  }
+
+  mutationJobByKey(idempotencyKey, fields) {
+    return this._readMutationJob({ idempotencyKey }, fields);
+  }
+
+  async _readMutationJob(args, fields) {
     this._ensureInitialized();
     const info = [...this._queries.values()].find(item => this._descriptor ? item.category === 'mutationJob'
       : item.name === 'mutationJob' && item.returnType.name === 'MutationJob' && item.args.some(arg => arg.name === 'jobId'));
@@ -910,7 +918,7 @@ export default class SimfinityClient {
     const typeName = info.returnType.name;
     const results = this._types.get(typeName).fields.find(field => field.name === 'results');
     const selection = fields || this._getScalarFields(typeName) + (results ? ` results { ${this._getScalarFields(results.type.name)} }` : '');
-    return this.query(info.name, { jobId }, selection);
+    return this.query(info.name, args, selection);
   }
 
   // -- State Machine -------------------------------------------------------

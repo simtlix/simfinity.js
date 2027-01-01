@@ -221,18 +221,29 @@ export const createSQLAdapter = (sourcePlugin) => {
         const executeJob = (operation, session) => query(plugin.compileMutationJob(database, operation), session);
         adapter.mutationJobs = (list) => {
           adapter.assertTransactionModels(list);
+          const renewal = plugin.compileMutationJob.supportsClaims === true && plugin.compileMutationJob.supportsRenewal === true;
           return {
             create: safe(async (job, session) => (await executeJob({ kind: 'create', job }, session)).rows.length === 1),
             get: safe(async (key) => (await executeJob({ kind: 'get', key })).rows[0]?.job ?? null),
             ...(plugin.compileMutationJob.supportsClaims === true && {
+              ...(renewal && { supportsRenewal: true }),
               getMany: safe(async keys => (await executeJob({ kind: 'getMany', keys })).rows.map(row => row.job)),
-              claim: safe(async (scope, leaseMs, status) => {
-                const { rows } = await executeJob({ kind: 'claim', scope, leaseMs, status });
+              claim: safe(async (scope, leaseMs, status, session) => {
+                if (session) transactions.requireSession(session);
+                const { rows } = await executeJob({ kind: 'claim', scope, leaseMs, status }, session);
                 return rows[0]?.job ?? null;
               }),
             }),
-            replace: safe(async (job, expectedStatus, session) => {
-              const { rows } = await executeJob({ kind: 'replace', job, expectedStatus }, session);
+            replace: safe(async (job, expectedStatus, session, options) => {
+              const operation = { kind: 'replace', job, expectedStatus };
+              if (options !== undefined) {
+                if (!renewal || options?.requireLease !== true || !session) {
+                  throw new SimfinityError('Invalid mutation job lease condition', 'INVALID_RECORD_OPERATION', 500);
+                }
+                transactions.requireSession(session);
+                operation.requireLease = true;
+              }
+              const { rows } = await executeJob(operation, session);
               return rows.length === 1;
             }),
           };

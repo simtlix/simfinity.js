@@ -33,8 +33,8 @@ for (const [engine, uri] of [['MongoDB', process.env.SIMFINITY_MONGODB_URI], ['P
     let server, endpoint, client, introspected, replaceA;
     let workerAllowed = true;
 
-    const build = async (selection, numeric) => {
-      const namespace = `surfaces_${randomUUID().replaceAll('-', '')}`;
+    const build = async (selection, numeric, settings = {}) => {
+      const namespace = settings.namespace ?? `surfaces_${randomUUID().replaceAll('-', '')}`;
       const Row = new GraphQLObjectType({
         name: 'SurfaceRow',
         extensions: {
@@ -44,7 +44,7 @@ for (const [engine, uri] of [['MongoDB', process.env.SIMFINITY_MONGODB_URI], ['P
         fields: {
           id: { type: GraphQLID }, label: { type: GraphQLString },
           group: { type: GraphQLString, extensions: { updateMany: false } },
-          sharedScore: { type: numeric ? GraphQLInt : GraphQLBoolean },
+          sharedScore: { type: numeric ? GraphQLInt : GraphQLBoolean, ...(settings.readOnly && { extensions: { readOnly: true } }) },
         },
       });
       let runtime, model, initialize;
@@ -90,8 +90,9 @@ for (const [engine, uri] of [['MongoDB', process.env.SIMFINITY_MONGODB_URI], ['P
           mcp: await createHTTPMCPHandler(schema, { ...exposure, context: fromRequest }),
         };
       };
-      await install('saveRows');
+      await install('saveRows', settings.distributed);
       await initialize();
+      if (settings.distributed?.renewal) await runtime.activateMutationSchema(routes[selection].schema);
       return install;
     };
 
@@ -238,6 +239,72 @@ for (const [engine, uri] of [['MongoDB', process.env.SIMFINITY_MONGODB_URI], ['P
         routes.A = previous;
       }
     }, 15000);
+
+    it('recovers a lost handle after an input becomes read-only, using current grants and the same native receipt', async () => {
+      headers['x-selection'] = 'A';
+      const previous = routes.A;
+      const namespace = `renew_${randomUUID().replaceAll('-', '')}`;
+      const renew = generation => build('A', true, {
+        namespace, readOnly: generation > 1,
+        distributed: {
+          revision: 'private-revision-' + generation, key: Buffer.alloc(32, 9),
+          renewal: { family: 'private-family', generation, contract: () => 'private-semantics' },
+        },
+      });
+      let stop;
+      try {
+        await renew(1);
+        await client.init();
+        const operations = [
+          { addentry: { label: 'removed input', group: 'visible', sharedScore: 2 } },
+          { addentry: { label: 'unchanged', group: 'visible' } },
+        ];
+        const idempotencyKey = randomUUID();
+        const handle = await client.transactionAsync(operations, { bestEffort: true, idempotencyKey });
+        await renew(2);
+        const extended = new SimfinityClient(endpoint, {
+          prepareHeaders: target => Object.assign(target, headers), introspection: 'extended',
+        });
+        const readers = [client, introspected, extended];
+        for (const reader of readers) {
+          await reader.init();
+          expect(await reader.mutationJobByKey(idempotencyKey.toUpperCase(), 'jobId')).toEqual(handle);
+        }
+        const descriptor = client.getDescriptor();
+        const create = descriptor.types.SurfaceRow.inputs.add;
+        expect(descriptor.types[create].fields.map(field => field.name)).not.toContain('sharedScore');
+        expect(descriptor.operations.query.mutationJob.args).toMatchObject([
+          { name: 'jobId', type: 'ID' }, { name: 'idempotencyKey', type: 'ID' },
+        ]);
+        const { tools } = await sdk.listTools();
+        expect(JSON.stringify([descriptor, tools])).not.toMatch(/private-family|private-revision|private-semantics/);
+        const byKey = { idempotencyKey };
+        expect((await call('mutationJob', byKey)).structuredContent.mutationJob).toMatchObject({
+          ...handle, status: 'PENDING', processed: 0,
+        });
+        expect((await remote('other')('mutationJob', byKey)).structuredContent.mutationJob).toBeNull();
+        expect(errorCode(await remote('denied')('mutationJob', byKey))).toBe('FORBIDDEN');
+        const atomicKey = randomUUID();
+        const atomic = await client.transactionAsync([operations[1]], { idempotencyKey: atomicKey });
+        await settled(client, atomic, { status: 'SUCCEEDED' });
+        expect(await client.mutationJobByKey(atomicKey)).toBeNull();
+        stop = await routes.A.start();
+        await settled(client, handle, { status: 'PARTIAL', committed: 1, processed: 2 });
+        const receipt = await client.mutationJob(handle.jobId);
+        expect(receipt.results).toMatchObject([
+          { operationIndex: 0, committed: false, id: null, version: null, errorCode: 'SCHEMA_INCOMPATIBLE' },
+          { operationIndex: 1, committed: true, id: expect.any(String), version: 1, errorCode: null },
+        ]);
+        for (const reader of readers) expect(await reader.mutationJobByKey(idempotencyKey)).toEqual(receipt);
+        grants.reader.group = 'other';
+        expect((await remote('reader')('mutationJob', byKey)).structuredContent.mutationJob.results[1])
+          .toMatchObject({ committed: true, id: null, version: null });
+      } finally {
+        if (stop) await stop();
+        grants.reader.group = 'visible';
+        routes.A = previous;
+      }
+    }, 30000);
 
     it('recovers a small acknowledgement by key and reauthorizes partial receipts across transports', async () => {
       headers['x-selection'] = 'A';
