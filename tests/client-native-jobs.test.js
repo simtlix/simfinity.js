@@ -49,6 +49,12 @@ const setup = async (mode, { enabled = true, bestEffort = true, sets = true, rea
 };
 
 describe.each(['descriptor', 'standard', 'extended'])('native client helpers via %s', mode => {
+  test('does not send a receipt key to a schema with job ID lookup only', async () => {
+    const { client, requests } = await setup(mode);
+    await expect(client.mutationJobByKey(randomUUID())).rejects.toThrow(/idempotencyKey/i);
+    expect(requests).toHaveLength(0);
+  });
+
   test('derives write roots even when record queries are omitted', async () => {
     const { client, settle } = await setup(mode, { reads: false });
     expect(client.getSingularQueryName('ClientEntry')).toBeNull();
@@ -146,12 +152,31 @@ describe.each(['descriptor', 'standard', 'extended'])('native client helpers via
     await expect(client.addAsync('ClientEntry', { name: 'a' })).rejects.toThrow(/async/i);
     await expect(client.transactionAsync([])).rejects.toThrow(/async/i);
     await expect(client.mutationJob('missing')).rejects.toThrow(/mutationJob/i);
+    await expect(client.mutationJobByKey(randomUUID())).rejects.toThrow(/mutationJob/i);
     await expect(client.updateMany('ClientEntry', {}, {})).rejects.toThrow(/updateMany/i);
     await expect(client.updateManyAsync('ClientEntry', {}, {})).rejects.toThrow(/updateMany/i);
     expect(requests).toHaveLength(0);
     expect(await client.customMutation('addentryAsync')).toBe('custom');
     expect(await client.query('mutationJob')).toBe('custom');
   });
+});
+
+test('recovers by key with the advertised receipt name and a narrow selection, without a mutation', async () => {
+  const { schema } = await setup('descriptor');
+  const descriptor = structuredClone(buildClientDescriptor(schema));
+  const queries = descriptor.operations.query;
+  queries.receipt = { ...queries.mutationJob, args: [{ name: 'jobId', type: 'ID' }, { name: 'idempotencyKey', type: 'ID' }] };
+  delete queries.mutationJob;
+  const receipt = { jobId: randomUUID(), status: 'PENDING' };
+  const fetch = vi.fn(async () => Response.json({ data: { receipt } }));
+  const client = new SimfinityClient('/graphql', { descriptor, fetch });
+  await client.init();
+  const idempotencyKey = randomUUID().toUpperCase();
+  expect(await client.mutationJobByKey(idempotencyKey, 'jobId status')).toEqual(receipt);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  const { query, variables } = JSON.parse(fetch.mock.calls[0][1].body);
+  expect(query).toMatch(/^query\(\$idempotencyKey: ID\) \{ receipt\(idempotencyKey: \$idempotencyKey\) \{ jobId status \}/);
+  expect(variables).toEqual({ idempotencyKey });
 });
 
 test.each(['standard', 'extended'])('resolves an action through %s when update is filtered out', async introspection => {

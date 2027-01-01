@@ -248,6 +248,8 @@ const { jobId } = accepted.structuredContent.saveBooksAsync;
 const progress = await callTool('mutationJob', { jobId });
 ```
 
+**In source after 3.27.0.** When the schema enables renewal, use the existing `mutationJob` tool with either `{ jobId }` or `{ idempotencyKey }`. After a lost independent acknowledgement, read by the original UUIDv4 first. A missing receipt is inconclusive. Reconcile before attempting another write. The same tool filters and authorization apply. List tools again when switching schemas.
+
 Keep the original UUIDv4 and request until acknowledged. If transport fails, the same owner can recover admission by submitting identical arguments with that same key while the receipt exists. A new key may duplicate writes. A handle confirms admission only. Read status and match independent outcomes by `operationIndex`. Check for `PARTIAL`, per-row errors, gaps, hidden IDs and unknown outcomes. Omit `bestEffort` for an atomic transaction.
 
 For [scoped set writes](./server-side-operations#update-a-matching-set), enable `updateManyTools: true` and review the tool allowlist. `updateManybook` takes `where` and `patch`. Its async sibling also requires `asyncMutationTools: true`. Both require the exact server grants. Refresh lists after completion. See [publication filters and result limits](../reference/mcp#native-jobs-and-set-updates).

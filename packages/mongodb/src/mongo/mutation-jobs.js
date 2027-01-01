@@ -39,6 +39,7 @@ export const mutationJobs = (models) => {
     return { session };
   };
   return {
+    supportsRenewal: true,
     isDuplicateKey: error => error?.name === 'MongoServerError' && error.code === 11000,
     async create(job, session) {
       try {
@@ -66,7 +67,7 @@ export const mutationJobs = (models) => {
         ...read, readConcern: { level: 'majority' },
       }).toArray();
     },
-    async claim(scope, leaseMs, status) {
+    async claim(scope, leaseMs, status, session) {
       if (!/^[a-f0-9]{64}$/.test(token(scope)) || !running.test(token(status))
         || !Number.isSafeInteger(leaseMs) || leaseMs <= 0 || leaseMs > 2147483647) {
         throw new SimfinityError('Invalid mutation job claim', 'INVALID_RECORD_OPERATION', 500);
@@ -76,15 +77,19 @@ export const mutationJobs = (models) => {
         workScope: scope, status: { $in: ['PENDING', running] }, readyAt: { $gte: 0 },
         $expr: { $lte: ['$readyAt', now] },
       }, [{ $set: { status: { $literal: status }, readyAt: { $add: [now, leaseMs] } } }], {
-        ...standalone, collation, sort: { createdAt: 1, _id: 1 }, projection: { _id: 0 },
+        ...write(session), collation, sort: { createdAt: 1, _id: 1 }, projection: { _id: 0 },
         returnDocument: 'after', includeResultMetadata: false,
       });
     },
-    async replace(job, expectedStatus, session) {
-      const result = await collection().replaceOne(
-        { ...selector(job), runId: token(job.runId), status: token(expectedStatus) }, receipt(job),
-        { collation, ...write(session) },
-      );
+    async replace(job, expectedStatus, session, options) {
+      const filter = { ...selector(job), runId: token(job.runId), status: token(expectedStatus) };
+      if (options !== undefined) {
+        if (options?.requireLease !== true || !session || !running.test(expectedStatus)) {
+          throw new SimfinityError('Invalid mutation job lease condition', 'INVALID_RECORD_OPERATION', 500);
+        }
+        filter.$expr = { $and: [{ $isNumber: '$readyAt' }, { $gt: ['$readyAt', { $toLong: '$$NOW' }] }] };
+      }
+      const result = await collection().replaceOne(filter, receipt(job), { collation, ...write(session) });
       return result.matchedCount === 1;
     },
   };

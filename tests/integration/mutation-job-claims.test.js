@@ -106,6 +106,61 @@ describe.each([['mongodb', process.env.SIMFINITY_MONGODB_URI], ['postgres', proc
       expect(await jobs.claim(workScope, 30000, token())).toBeNull();
     });
 
+    it.skipIf(!uri)('rolls a claim back with the transaction that rejects a stale generation', async () => {
+      const job = pending(scope());
+      await jobs.create(job);
+      await expect(transaction(async session => {
+        const claim = await jobs.claim(job.workScope, 30000, token(), session);
+        expect(claim.jobId).toBe(job.jobId);
+        throw new Error('stale generation');
+      })).rejects.toThrow('stale generation');
+      expect(await jobs.get(job)).toEqual(job);
+      const claim = await transaction(session => jobs.claim(job.workScope, 30000, token(), session));
+      expect(await jobs.get(job)).toEqual(claim);
+      expect(jobs.supportsRenewal).toBe(true);
+    });
+
+    it.skipIf(!uri)('checks the stored lease at settlement even before another worker reclaims the operation', async () => {
+      const job = pending(scope());
+      await jobs.create(job);
+      const done = { ...job, status: 'SUCCEEDED', committed: 1 };
+      delete done.workScope;
+      delete done.readyAt;
+      const settle = (status, session) => jobs.replace(done, status, session, { requireLease: true });
+      const expired = await transaction(async session => {
+        const claim = await jobs.claim(job.workScope, 1, token(), session);
+        // Expiry is relative to settlement, even if the transaction began before the claim.
+        await delay(10);
+        expect(await settle(claim.status, session)).toBe(false);
+        return claim;
+      });
+      expect(await jobs.get(job)).toEqual(expired);
+      const current = await jobs.claim(job.workScope, 30000, token());
+      expect(await transaction(session => settle(expired.status, session))).toBe(false);
+      await expect(transaction(async session => {
+        expect(await settle(current.status, session)).toBe(true);
+        throw new Error('rollback');
+      })).rejects.toThrow('rollback');
+      expect(await jobs.get(job)).toEqual(current);
+      expect(await transaction(session => settle(current.status, session))).toBe(true);
+      expect(await jobs.get(job)).toEqual(done);
+    });
+
+    it.skipIf(!uri)('requires a live session and running token for lease-guarded replacement', async () => {
+      const job = pending(scope());
+      await jobs.create(job);
+      const requireLease = { requireLease: true };
+      const closed = await transaction(async session => session);
+      await expect(jobs.claim(job.workScope, 30000, token(), closed)).rejects.toThrow();
+      await expect(transaction(session => jobs.replace(job, 'PENDING', session, requireLease)))
+        .rejects.toMatchObject({ extensions: { code: 'INVALID_RECORD_OPERATION' } });
+      const claim = await jobs.claim(job.workScope, 30000, token());
+      await expect(jobs.replace(job, claim.status, undefined, requireLease))
+        .rejects.toMatchObject({ extensions: { code: 'INVALID_RECORD_OPERATION' } });
+      await expect(jobs.replace(job, claim.status, closed, requireLease)).rejects.toThrow();
+      expect(await jobs.get(job)).toEqual(claim);
+    });
+
     it.skipIf(!uri)('new pending work cannot starve an older expired lease, with ties broken by ID', async () => {
       const workScope = scope();
       const expired = { ...pending(workScope), createdAt: '2026-01-01T00:00:00.000Z', status: token(), readyAt: 1 };

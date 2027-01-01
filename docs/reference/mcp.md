@@ -220,6 +220,8 @@ A rebuilt schema must retain the generated signatures, source operations and des
 
 These tools close object definitions in their input schemas and generated output objects. Submissions take the original arguments and optional UUIDv4 `idempotencyKey`. Only eligible transaction siblings advertise `bestEffort`, defaulting to false. The schema defines the set patch fields. A patch key outside that input returns `MCP_UNKNOWN_ARGUMENT` before sending a remote request, including after middleware. Native GraphQL validation and all current grants, scopes and lifecycle rules still apply.
 
+**In source after 3.27.0.** When the schema enables renewal, use the existing `mutationJob` tool with either `{ jobId }` or `{ idempotencyKey }`. After a lost independent acknowledgement, read by the original UUIDv4 first. A missing receipt is inconclusive. Reconcile before attempting another write. The same tool filters and authorization apply. List tools again when switching schemas.
+
 Successful submissions always return `{ jobId }` under the root. Synchronous sets return `{ matchedCount, modifiedCount }`. These fixed acknowledgements are exempt from `maxResultBytes` and reject custom selections. A missing or malformed acknowledgement raises `MCP_INVALID_RESPONSE` with an unknown outcome. The native receipt reader accepts lowercase UUID job IDs. Keep them unchanged. Submission keys are separate and can contain uppercase hex digits. An oversized receipt is an explicit `MCP_RESULT_TOO_LARGE` error. Use a narrower `mutationJob` selection or a larger limit. Never submit another write to read progress. Oversized native errors can retain a bounded `extensions.causeCode` and an available `extensions.acknowledgement` from partial data.
 
 ## Transaction tool

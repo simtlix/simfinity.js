@@ -24,7 +24,7 @@ export const submission = (key, owner, operation, args) => {
   if (key === undefined) return { jobId: randomUUID() };
   if (typeof key !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(key)) throw invalid();
   const digest = data => createHmac('sha256', key.toLowerCase()).update(JSON.stringify(data)).digest();
-  const uuid = digest(['job', owner.namespace, owner.ownerKey]);
+  const uuid = digest(['job', owner.namespace, owner.ownerKey, ...(owner.family ? [owner.family] : [])]);
   uuid[6] = 0x80 | (uuid[6] & 0x0f);
   uuid[8] = 0x80 | (uuid[8] & 0x3f);
   const hex = uuid.toString('hex', 0, 16);

@@ -2918,6 +2918,8 @@ Each row and its nested changes commit or roll back together. Poll `processed`, 
 
 For independent rows that can run concurrently, configure `asyncMutations.distributed: { revision, key }` as well. Each participating server calls `const stop = api.startMutationWorker(schema)` after initialization and authorization for each supported schema variant. The worker can defer a row after a rolled-back write conflict or an unavailable context lookup. It checks live authority on every attempt. The database stores the encrypted request and arbitrates each operation. Progress can contain gaps. Use the original operation index and await `stop()` at shutdown. See [distributed execution, key management and lease sizing](docs/guide/server-side-operations.md#run-independent-operations-across-servers).
 
+**In source after 3.27.0.** [Schema renewal](docs/guide/server-side-operations.md#renew-an-independent-batch-schema) lets an independent distributed import survive a schema change. Opt in with `distributed.renewal: { family, generation, contract }` and await `api.activateMutationSchema(schema)` on the authorized original. Pending operations must retain their meaning and pass current authorization. Recover an acknowledgement with `mutationJob(idempotencyKey: $key)`. Exact schema matching remains the default.
+
 **JavaScript client since 3.27.0.** Initialize the client from the active descriptor or supported introspection. The [native helpers](docs/guide/client.md#native-jobs-and-set-updates) submit generated writes and read their outcomes.
 
 ```javascript

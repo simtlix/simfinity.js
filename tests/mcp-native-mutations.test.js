@@ -77,6 +77,46 @@ const rebuild = (schema, { descriptions = true, oneOf = true, drop, alter } = {}
 
 afterEach(() => vi.unstubAllGlobals());
 
+test('preserves unrelated custom queries with receipt names but no native arguments', () => {
+  const api = createRuntime(createOptimisticMemoryAdapter());
+  const output = new GraphQLObjectType({ name: 'MutationJob', fields: { label: { type: GraphQLString } } });
+  api.registerCustomQuery('mutationJob', 'Application report', null, output, () => ({ label: 'custom' }));
+  const schema = api.createSchema();
+  expect(names(schema, {})).toContain('mutationJob');
+  expect(names(rebuild(schema), {})).toContain('mutationJob');
+});
+
+test('rebuilt renewable receipt tools require exactly one selector and stay hidden on filtered metadata', () => {
+  const { schema } = fixture();
+  const renewable = (omit = []) => rebuild(schema, { alter(type) {
+    const receipt = type(schema.getQueryType().name).fields.find(field => field.name === 'mutationJob');
+    const [id] = receipt.args;
+    id.type = id.type.ofType;
+    receipt.args = [id, { ...id, name: 'idempotencyKey' }].filter(arg => !omit.includes(arg.name));
+  } });
+  const complete = renewable();
+  expect(names(complete, {})).not.toContain('mutationJob');
+  expect(names(complete, { ...all, includeTypes: 'Book' })).not.toContain('mutationJob');
+  const { tools, getOperation } = generateMCPTools(complete, all);
+  const tool = tools.find(entry => entry.name === 'mutationJob');
+  expect(tool.description).toMatch(/idempotencyKey/);
+  expect(validate(complete, parse(getOperation('mutationJob')))).toEqual([]);
+  const accepts = new AjvJsonSchemaValidator().getValidator(tool.inputSchema);
+  const jobId = randomUUID();
+  const idempotencyKey = randomUUID().toUpperCase();
+  expect(accepts({ jobId }).valid).toBe(true);
+  expect(accepts({ idempotencyKey }).valid).toBe(true);
+  for (const args of [{}, { jobId: null }, { idempotencyKey: 'bad' }, { jobId, idempotencyKey }]) {
+    expect(accepts(args).valid).toBe(false);
+  }
+  for (const omit of [['jobId'], ['idempotencyKey'], ['jobId', 'idempotencyKey']]) {
+    const filtered = renewable(omit);
+    expect(names(filtered, {})).not.toContain('mutationJob');
+    expect(names(filtered, all)).not.toContain('mutationJob');
+  }
+  expect(tools.find(entry => entry.name === 'saveBooksAsync').description).toMatch(/mutationJob by idempotencyKey/);
+});
+
 test.each([false, true])('gates native tools by capability and source (rebuilt %s)', rebuilt => {
   const source = fixture().schema;
   const schema = rebuilt ? rebuild(source) : source;

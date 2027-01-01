@@ -913,11 +913,13 @@ const isViewField = (field) => Boolean(field.extensions && field.extensions.simf
 // filters. SDL and introspection drop extensions, so recognize the generated
 // signatures even without descriptions or a matching synchronous root.
 const isJobOrSetRoot = (kind, fieldName, field) => {
-  const result = getNamedType(field.type).name;
+  const output = getNamedType(field.type);
+  const result = output.name;
   const extensions = field.extensions;
   if (kind === 'query') {
     return extensions?.simfinityMutationJob === true
-      || (fieldName === 'mutationJob' && result === 'MutationJob' && hasArg(field, 'jobId'));
+      || (fieldName === 'mutationJob' && result === 'MutationJob'
+        && (hasArg(field, 'jobId') || hasArg(field, 'idempotencyKey') || !!output.getFields?.().jobId));
   }
   if (extensions?.simfinityAsync?.source) return true;
   if (extensions?.simfinityMutation) return extensions.simfinityMutation.operation === 'update_many';
@@ -936,8 +938,13 @@ const isJobOrSetRoot = (kind, fieldName, field) => {
 // Source checks also bind the async transaction's keys to its own input.
 const jobOrSetPlan = (kind, field, mutation, { asyncMutationTools, updateManyTools, transactionTools }) => {
   if (kind === 'query') {
-    return asyncMutationTools && (field.extensions?.simfinityMutationJob === true
-      || field.description === 'Read a mutation receipt for the current owner.') ? { op: 'mutationJob' } : null;
+    if (!asyncMutationTools || (field.extensions?.simfinityMutationJob !== true
+      && field.description !== 'Read a mutation receipt for the current owner.')) return null;
+    const id = field.args.find(arg => arg.name === 'jobId');
+    const key = field.args.find(arg => arg.name === 'idempotencyKey');
+    if (field.args.length === 1 && String(id?.type) === 'ID!') return { op: 'mutationJob' };
+    return field.args.length === 2 && String(id?.type) === 'ID' && String(key?.type) === 'ID'
+      ? { op: 'mutationJob', byKey: true } : null;
   }
   const roots = mutation.getFields();
   const submission = getNamedType(field.type).name === 'MutationJobHandle';
@@ -1014,10 +1021,16 @@ const nativeInputSchema = (field, registry, native) => {
   for (const [key, def] of Object.entries(schema.$defs ?? {})) {
     if (def.properties) schema.$defs[key] = { ...def, additionalProperties: false };
   }
-  if (native.op === 'asyncMutation') {
+  if (native.byKey) {
+    schema.minProperties = 1;
+    schema.maxProperties = 1;
+    schema.properties.jobId = { type: 'string' };
+  }
+  if (native.op === 'asyncMutation' || native.byKey) {
     schema.properties.idempotencyKey = {
       type: 'string', pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$',
-      description: 'Optional random UUIDv4. Reuse with exactly the same submission to recover a lost acknowledgement.',
+      description: native.byKey ? 'Original UUIDv4 of the independent submission.'
+        : 'Optional random UUIDv4. Reuse with exactly the same submission to recover a lost acknowledgement.',
     };
   }
   if (native.plan) schema.properties.operations.minItems = 1;
@@ -1036,16 +1049,22 @@ const closeNativeOutput = schema => {
   }
 };
 
-const nativeDescription = (field, native) => {
+const nativeDescription = (field, native, query) => {
   if (native.op === 'mutationJob') {
-    return `${field.description} Check status and authorized results by operationIndex. A null receipt is unavailable.`;
+    const selector = native.byKey ? ' Supply either jobId or the original independent batch idempotencyKey.' : '';
+    return `${field.description}${selector} Check status and authorized results by operationIndex. A null receipt is unavailable.`;
   }
   const parts = [field.description];
   if (native.op === 'asyncMutation') {
     parts.push('The jobId confirms admission only. Read mutationJob for the outcome. For a lost acknowledgement, use the original UUIDv4 idempotencyKey and identical arguments. An unkeyed repeat can duplicate writes.');
     if (native.plan) {
       parts.push('Operations are atomic by default.');
-      if (hasArg(field, 'bestEffort')) parts.push('bestEffort: true permits independent commits and partial failure. Use independent operations without cross-row references.');
+      if (hasArg(field, 'bestEffort')) {
+        parts.push('bestEffort: true permits independent commits and partial failure. Use independent operations without cross-row references.');
+        if (query?.getFields().mutationJob?.args.some(arg => arg.name === 'idempotencyKey')) {
+          parts.push('For a lost best-effort acknowledgement, read mutationJob by idempotencyKey first when available.');
+        }
+      }
     }
   }
   if (native.patch) parts.push('Use a non-empty stored scalar filter and patch. Every match is updated in one transaction. A repeat may change versions or affect new matches.');
@@ -3523,7 +3542,7 @@ const buildToolDefinitions = (schema, options = {}, limits = {}) => {
       // A named view is titled by its name, not as the generated list of its type.
       const title = override.title || (isViewField(field) ? fieldName : buildToolTitle(op, fieldName, entityType));
       const baseDescription = override.description || (native
-        ? nativeDescription(field, native) : buildToolDescription(op, fieldName, field, entityType));
+        ? nativeDescription(field, native, queryType) : buildToolDescription(op, fieldName, field, entityType));
       // A transaction's operations of protected types carry their versions inside `operations`.
       const transaction = plan || native?.plan;
       const versioned = transaction
