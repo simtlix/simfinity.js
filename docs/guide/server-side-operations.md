@@ -205,7 +205,7 @@ Keep batches small. Each entry requires a full request read for authorization. A
 
 ### Renew an independent batch schema
 
-**In source after 3.27.0.** By default, a distributed batch still requires the exact original schema binding. For independent imports, a host can explicitly allow a newer schema to finish pending work in the same logical family. The host must know how to identify the meaning of each operation and must be able to authorize each row independently.
+**Since 3.28.0.** By default, a distributed batch still requires the exact original schema binding. For independent imports, a host can explicitly allow a newer schema to finish pending work in the same logical family. The host must know how to identify the meaning of each operation and must be able to authorize each row independently.
 
 The following example assumes a registered `Serie` type, a published generation from the host and a stable implementation for `addserie` with a single `name` input. The contract deliberately rejects every other shape. Keep the secret, namespace, family, owner lookup and storage identity stable across generations.
 

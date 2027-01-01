@@ -39,7 +39,7 @@ Importing this package does not patch GraphQL introspection. A descriptor does n
 
 Generated operations reflect the selected schema. An `asyncMutation` points to its original root through `source`. Inspect that submission's arguments for `bestEffort`, the `mutationJob` result types for available receipt fields, and each `updateMany` patch input for editable fields. Keep secrets out of public schema descriptions and defaults. Access to metadata grants no permission to execute an operation or read a job.
 
-In source after 3.27.0, a renewable schema describes both optional `mutationJob` arguments in format 1. Supply exactly one of `jobId` or `idempotencyKey`. Discovery exposes no family, generation, secret or controller contract.
+Since 3.28.0, a renewable schema describes both optional `mutationJob` arguments in format 1. Supply exactly one of `jobId` or `idempotencyKey`. Discovery exposes no family, generation, secret or controller contract.
 
 When one URL serves multiple schemas, select the handler for the same authorized schema as GraphQL on every request. Set `Vary` on the response for any selection headers before invoking the handler. On Node and Express, gated responses preserve those selectors and add `Authorization` and `Cookie`, including on a 304. A custom response wrapper should forward `getHeader` for this to work. Reinitialize client metadata after switching schemas.
 

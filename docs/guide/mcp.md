@@ -248,7 +248,7 @@ const { jobId } = accepted.structuredContent.saveBooksAsync;
 const progress = await callTool('mutationJob', { jobId });
 ```
 
-**In source after 3.27.0.** When the schema enables renewal, use the existing `mutationJob` tool with either `{ jobId }` or `{ idempotencyKey }`. After a lost independent acknowledgement, read by the original UUIDv4 first. A missing receipt is inconclusive. Reconcile before attempting another write. The same tool filters and authorization apply. List tools again when switching schemas.
+**Since 3.28.0.** When the schema enables renewal, use the existing `mutationJob` tool with either `{ jobId }` or `{ idempotencyKey }`. After a lost independent acknowledgement, read by the original UUIDv4 first. A missing receipt is inconclusive. Reconcile before attempting another write. The same tool filters and authorization apply. List tools again when switching schemas.
 
 Keep the original UUIDv4 and request until acknowledged. If transport fails, the same owner can recover admission by submitting identical arguments with that same key while the receipt exists. A new key may duplicate writes. A handle confirms admission only. Read status and match independent outcomes by `operationIndex`. Check for `PARTIAL`, per-row errors, gaps, hidden IDs and unknown outcomes. Omit `bestEffort` for an atomic transaction.
 

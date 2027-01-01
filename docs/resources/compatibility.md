@@ -11,9 +11,11 @@ import library from '../../package.json';
 
 This documentation covers Simfinity.js **{{ library.version }}**, for **MongoDB and PostgreSQL**. All seven packages, including the JavaScript client, are versioned together (see the [client guide](../guide/client)).
 
-## In source after 3.27.0
+## Upgrade to 3.28.0
 
-[Renewable independent batches](../guide/server-side-operations#renew-an-independent-batch-schema) are opt-in on MongoDB and PostgreSQL ([#270](https://github.com/simtlix/simfinity.js/issues/270)). Upgrade all readers and workers together, start a fresh namespace and preserve previous strict jobs on their original bindings through their retention windows. The existing job store holds a permanent generation record. No new table is required. Only renewable schemas expose a choice of receipt selectors. Review singleton permissions and the semantic contract before activation.
+[Renewable independent batches](../guide/server-side-operations#renew-an-independent-batch-schema) are opt-in on MongoDB and PostgreSQL ([#270](https://github.com/simtlix/simfinity.js/issues/270)). Upgrade all readers and workers together, start a fresh namespace and preserve previous strict jobs on their original bindings through their retention windows. The existing job store holds a permanent generation record. No new table is required. Review singleton permissions and the semantic contract before activation.
+
+Upgrade the [JavaScript client](../guide/client#native-jobs-and-set-updates) to 3.28.0 to use `mutationJobByKey`. On a renewable schema, select an independent receipt by its job ID or original UUIDv4 submission key. The key works even if the old input no longer validates. Refresh discovery and list [MCP tools](../guide/mcp#native-jobs-and-set-updates) again after switching schemas. With renewal disabled, `mutationJob` still requires a job ID.
 
 ## Upgrade to 3.27.0
 

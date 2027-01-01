@@ -104,7 +104,7 @@ if (!acknowledgement.isError) {
 }
 ```
 
-**In source after 3.27.0.** When the schema enables renewal, use the existing `mutationJob` tool with either `{ jobId }` or `{ idempotencyKey }`. After a lost independent acknowledgement, read by the original UUIDv4 first. A missing receipt is inconclusive. Reconcile before attempting another write. The same tool filters and authorization apply. List tools again when switching schemas.
+**Since 3.28.0.** When the schema enables renewal, use the existing `mutationJob` tool with either `{ jobId }` or `{ idempotencyKey }`. After a lost independent acknowledgement, read by the original UUIDv4 first. A missing receipt is inconclusive. Reconcile before attempting another write. The same tool filters and authorization apply. List tools again when switching schemas.
 
 A handle confirms admission only. Retain the UUIDv4 and arguments before sending. Recover a lost acknowledgement with the same key and identical submission while the receipt is retained. MCP never retries a mutation automatically. Omit `bestEffort` for an atomic batch. For independent operations read status and results by `operationIndex`. A later read can hide IDs and versions when permissions change.
 
